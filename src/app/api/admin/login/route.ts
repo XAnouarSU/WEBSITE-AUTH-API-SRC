@@ -15,7 +15,7 @@ export async function POST(request: NextRequest) {
   }
   try {
     const ip = getRequestIp(request.headers.get("x-forwarded-for"), request.headers.get("x-real-ip"));
-    const limit = await checkRateLimit("admin-login", ip, 5, 30 * 60);
+    const limit = await checkRateLimit("admin-login", ip || "unknown", 5, 30 * 60);
     if (limit.limited) {
       return NextResponse.json(
         { ok: false, error: "Too many sign-in attempts. Please wait before trying again." },
