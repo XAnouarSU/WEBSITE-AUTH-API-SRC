@@ -35,7 +35,7 @@ export async function POST(request: NextRequest) {
   if (!key || !hwid) return json({ valid: false, reason: "missing_key" }, 400);
 
   try {
-    const limit = await checkRateLimit("x77-auth", ip, 30, 60);
+    const limit = await checkRateLimit("x77-auth", ip || "unknown", 30, 60);
     if (limit.limited) return json({ valid: false, reason: "rate_limited" }, 429);
   } catch {
     return json({ valid: false, reason: "server_error" }, 500);
