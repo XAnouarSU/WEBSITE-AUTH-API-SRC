@@ -1,5 +1,5 @@
 import "server-only";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { NextRequest, NextResponse } from "next/server";
 
 export const SESSION_COOKIE = "xanouar_admin_session";
@@ -35,16 +35,32 @@ async function keyauthGet(params: URLSearchParams): Promise<KeyauthResponse> {
   }
 }
 
-function resolveAdminHwid(): string {
-  const raw = (process.env.KEYAUTH_ADMIN_HWID ?? "").trim() || "XANOUAR-ADMIN-PANEL-01";
-  return raw.length >= MIN_HWID_LENGTH ? raw : raw.padEnd(MIN_HWID_LENGTH, "-");
+function resolveAdminHwid(request?: NextRequest): string {
+  const staticOverride = (process.env.KEYAUTH_ADMIN_HWID ?? "").trim();
+  if (staticOverride) {
+    return staticOverride.length >= MIN_HWID_LENGTH ? staticOverride : staticOverride.padEnd(MIN_HWID_LENGTH, "-");
+  }
+
+  const ip = request?.headers.get("x-forwarded-for")?.split(",")[0]?.trim()
+    || request?.headers.get("x-real-ip")
+    || "unknown";
+  const ua = request?.headers.get("user-agent") || "unknown";
+  const secret = process.env.ADMIN_SESSION_SECRET || "fallback-secret";
+
+  const hash = createHash("sha256")
+    .update(`${ip}|${ua}|${secret}`)
+    .digest("hex")
+    .toUpperCase();
+
+  const hwid = `XANOUAR-${hash.slice(0, 28)}`;
+  return hwid.length >= MIN_HWID_LENGTH ? hwid : hwid.padEnd(MIN_HWID_LENGTH, "-");
 }
 
-export async function keyauthLicenseMatches(candidate: string): Promise<boolean> {
+export async function keyauthLicenseMatches(candidate: string, request?: NextRequest): Promise<boolean> {
   const name = process.env.KEYAUTH_NAME ?? "";
   const ownerid = process.env.KEYAUTH_OWNERID ?? "";
   const ver = process.env.KEYAUTH_APP_VERSION ?? "1.0";
-  const hwid = resolveAdminHwid();
+  const hwid = resolveAdminHwid(request);
   const key = candidate.trim();
   if (!name || !ownerid || !key) return false;
 
