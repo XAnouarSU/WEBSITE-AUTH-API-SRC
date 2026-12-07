@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
   const country = trustedCountry(request);
 
   try {
-    const limit = await checkRateLimit("client-verify", ip, 60, 60);
+    const limit = await checkRateLimit("client-verify", ip || "unknown", 60, 60);
     if (limit.limited) {
       await logEarlyAttempt(key || "(missing)", hwid || null, "reject_rate_limited", "Verification rate limit exceeded", ip, country);
       return reply({ ok: false, valid: false, reason: "RATE_LIMITED", message: "Too many verification requests. Try again later." }, 429, { "Retry-After": String(limit.retryAfterSeconds) });
