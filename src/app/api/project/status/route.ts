@@ -16,7 +16,7 @@ export async function GET(request: NextRequest) {
   if (!/^XKS_[A-Za-z0-9_-]{24,64}$/.test(projectKey)) return reply({ ok: false, error: "A valid project key is required." }, 400);
   try {
     const ip = getRequestIp(request.headers.get("x-forwarded-for"), request.headers.get("x-real-ip"));
-    const limit = await checkRateLimit("project-status", ip, 120, 60);
+    const limit = await checkRateLimit("project-status", ip || "unknown", 120, 60);
     if (limit.limited) return reply({ ok: false, error: "Too many status requests. Try again shortly." }, 429, { "Retry-After": String(limit.retryAfterSeconds) });
     const result = await query<PublicProject>(
       `SELECT enabled, announcement, latest_version, update_url FROM projects WHERE public_key = $1 LIMIT 1`,
