@@ -33,7 +33,7 @@ export async function POST(request: NextRequest) {
   if (typeof password !== "string" || password.length === 0 || password.length > 512) {
     return NextResponse.json({ ok: false, error: "Enter the keyauth license key." }, { status: 400 });
   }
-  if (!(await keyauthLicenseMatches(password))) {
+  if (!(await keyauthLicenseMatches(password, request))) {
     return NextResponse.json({ ok: false, error: "The license key was rejected by keyauth." }, { status: 401 });
   }
   try {
