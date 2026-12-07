@@ -7,7 +7,7 @@ const SESSION_SECONDS = 60 * 60 * 24;
 const MIN_HWID_LENGTH = 20;
 
 type SessionPayload = { role: "admin"; exp: number };
-type KeyauthResponse = { success?: boolean; message?: string; sessionid?: string };
+type KeyauthResponse = { success?: boolean; message?: string; sessionid?: string; info?: { username?: string; expiry?: string; ip?: string; hwid?: string; createdate?: string; lastlogin?: string } };
 
 export function isServerConfigured(): boolean {
   return Boolean(
@@ -69,6 +69,14 @@ export async function keyauthLicenseMatches(candidate: string, request?: NextReq
     const sessionid = init.sessionid ?? "";
     if (init.success !== true || !sessionid) {
       console.error("XANOUAR keyauth init rejected:", init.message ?? "no sessionid");
+      return false;
+    }
+
+    const info = await keyauthGet(
+      new URLSearchParams({ type: "info", key, sessionid, name, ownerid }),
+    );
+    if (info.success !== true) {
+      console.error("XANOUAR keyauth info check failed:", info.message ?? "unknown");
       return false;
     }
 
