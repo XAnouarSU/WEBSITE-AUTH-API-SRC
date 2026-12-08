@@ -72,7 +72,7 @@ export async function GET(request: Request) {
 
   if (source === "app") {
     const res = NextResponse.redirect(
-      `xanouarkeyauth://auth/callback?provider=github&token=${encodeURIComponent(sessionToken)}`
+      `xanouarkeyauth://auth/callback?provider=github&token=${encodeURIComponent(sessionToken)}&username=${encodeURIComponent(username)}&avatar=${encodeURIComponent(String(githubUser.avatar_url ?? ""))}`
     );
     res.cookies.delete("gh_oauth_state");
     return res;
