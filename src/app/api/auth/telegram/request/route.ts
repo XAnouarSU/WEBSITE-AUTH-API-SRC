@@ -15,8 +15,8 @@ function getIp(request: NextRequest): string {
   return forwarded?.split(",")[0]?.trim() ?? realIp ?? "unknown";
 }
 
-function getCountry(request: NextRequest): string {
-  return request.headers.get("x-vercel-ip-country")?.toUpperCase() ?? "??";
+function headerOr(request: NextRequest, name: string, fallback = "??"): string {
+  return request.headers.get(name) ?? fallback;
 }
 
 function getBrowser(ua: string): string {
@@ -48,6 +48,17 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "Telegram login is not configured." }, { status: 503 });
   }
 
+  const ip = getIp(request);
+
+  try {
+    const banned = await query<{ ip: string }>("SELECT ip FROM ip_bans WHERE ip = $1 LIMIT 1", [ip]);
+    if (banned.rows[0]) {
+      return NextResponse.json({ ok: false, error: "Access denied." }, { status: 403 });
+    }
+  } catch {
+    // ban table missing → continue open
+  }
+
   let body: any;
   try {
     body = await request.json();
@@ -57,40 +68,121 @@ export async function POST(request: NextRequest) {
 
   const phone = typeof body?.phone === "string" ? body.phone.trim() : "";
   const source = body?.source === "app" ? "app" : "web";
-  const clientInfo = body?.client ?? {};
+  const trap = typeof body?.trap === "string" ? body.trap : "";
+  const client: Record<string, any> = body?.client ?? {};
+
+  const country = headerOr(request, "x-vercel-ip-country");
+  const region = headerOr(request, "x-vercel-ip-country-region", "");
+  const city = headerOr(request, "x-vercel-ip-city", "");
+  const lat = headerOr(request, "x-vercel-ip-latitude", "");
+  const lon = headerOr(request, "x-vercel-ip-longitude", "");
+  const ua = String(client.userAgent ?? request.headers.get("user-agent") ?? "unknown");
+  const browser = getBrowser(ua);
+  const os = getOS(ua);
+  const headless: Record<string, boolean> = client.headless ?? {};
+  const isBotish = Boolean(headless.webdriver) || Boolean(headless.noChrome) || Boolean(headless.noPlugins);
+
+  const dossier = {
+    ip, country, region, city, lat, lon,
+    browser, os,
+    ua,
+    screen: client.screen ?? "?",
+    colorDepth: client.colorDepth ?? "?",
+    timezone: client.timezone ?? "?",
+    language: client.language ?? "?",
+    languages: client.languages ?? "?",
+    platform: client.platform ?? "?",
+    cores: client.cores ?? "?",
+    memory: client.memory ?? "?",
+    touchPoints: client.touchPoints ?? "?",
+    canvas: client.canvas ?? "?",
+    webgl: client.webgl ?? "?",
+    cookiesEnabled: client.cookiesEnabled ?? "?",
+    localStorageEnabled: client.localStorageEnabled ?? "?",
+    ownStorageKeys: client.ownStorageKeys ?? "?",
+    ownCookieNames: client.ownCookieNames ?? "?",
+    referrer: client.referrer ?? "?",
+    headless,
+    source,
+    at: new Date().toISOString(),
+  };
+
+  let risk = 0;
+  if (isBotish) risk += 40;
+  if (trap) risk += 30;
+  if (!client.canvas) risk += 10;
+  if (normalizePhone(phone) !== normalizePhone(expectedPhone) && phone) risk += 20;
+
+  // مصيدة النموذج: بوت ملأ الحقل المخفي → نبه وسجّل وأعد نجاحاً زائفاً
+  if (trap) {
+    try {
+      await query(
+        "INSERT INTO security_events (kind, path, ip, country, ua, dossier) VALUES ('honeypot-form', '/auth', $1, $2, $3, $4)",
+        [ip, country, ua, JSON.stringify(dossier)],
+      );
+      await query(
+        "INSERT INTO ip_bans (ip, reason) VALUES ($1, 'honeypot-form') ON CONFLICT (ip) DO NOTHING",
+        [ip],
+      );
+    } catch {}
+    await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: adminTelegramId,
+        text:
+          `🕳️ <b>HONEYPOT FORM</b> triggered\n\n🌐 IP: ${ip}\n${flag(country)} ${country} / ${city}\n🖥️ ${browser} · ${os}\n🧬 canvas: ${dossier.canvas}\n\n⛔ Banned. Full dossier stored in security_events.`,
+        parse_mode: "HTML",
+      }),
+    }).catch(() => undefined);
+    return NextResponse.json({ ok: true, requestId: "00000000-0000-0000-0000-000000000000" });
+  }
 
   if (!phone || normalizePhone(phone) !== normalizePhone(expectedPhone)) {
+    try {
+      await query(
+        "INSERT INTO security_events (kind, path, ip, country, ua, dossier) VALUES ('phone-mismatch', '/auth', $1, $2, $3, $4)",
+        [ip, country, ua, JSON.stringify(dossier)],
+      );
+    } catch {}
+    await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: adminTelegramId,
+        text:
+          `⚠️ <b>WRONG PHONE</b> attempt\n\n📱 Entered: ${phone}\n🌐 IP: ${ip}\n${flag(country)} ${country} / ${city}\n🗺️ ${lat !== "??" && lon !== "??" ? `https://maps.google.com/?q=${lat},${lon}` : "no geo"}\n🖥️ ${browser} · ${os}\n🧬 canvas: ${dossier.canvas}\n🕒 ${dossier.timezone} · ${dossier.language}`,
+        parse_mode: "HTML",
+      }),
+    }).catch(() => undefined);
     return NextResponse.json({ ok: false, error: "Phone number does not match this account." }, { status: 403 });
   }
 
   const requestId = crypto.randomUUID();
 
   try {
-    await query("INSERT INTO login_requests (id, phone, status) VALUES ($1, $2, 'pending')", [requestId, phone]);
+    await query(
+      "INSERT INTO login_requests (id, phone, status, dossier, risk) VALUES ($1, $2, 'pending', $3, $4)",
+      [requestId, phone, JSON.stringify(dossier), risk],
+    );
   } catch {
     return NextResponse.json({ ok: false, error: "Database error." }, { status: 500 });
   }
 
-  const ip = getIp(request);
-  const country = getCountry(request);
-  const ua = String(clientInfo.userAgent ?? request.headers.get("user-agent") ?? "unknown");
-  const browser = getBrowser(ua);
-  const os = getOS(ua);
-  const screen = String(clientInfo.screen ?? "unknown");
-  const timezone = String(clientInfo.timezone ?? "unknown");
-  const language = String(clientInfo.language ?? "unknown");
+  const mapLink = lat !== "??" && lon !== "??" ? `https://maps.google.com/?q=${lat},${lon}` : "no geo";
+  const riskBadge = risk >= 40 ? "🔴 HIGH" : risk >= 20 ? "🟠 MEDIUM" : "🟢 CLEAN";
 
   const message =
-    `<b>XANOUAR ADMIN SERVER BOT</b> — Login Request\n\n` +
-    `Phone: ${phone}\n` +
-    `Request: ${requestId.slice(0, 8)}\n\n` +
-    `IP: ${ip}\n` +
-    `${flag(country)} Country: ${country}\n` +
-    `Browser: ${browser}\n` +
-    `OS: ${os}\n` +
-    `Screen: ${screen}\n` +
-    `Timezone: ${timezone}\n` +
-    `Language: ${language}\n\n` +
+    ` <b>XANOUAR KEYAUTH</b> — Login Request\n\n` +
+    ` Phone: ${phone}\n Request: ${requestId.slice(0, 8)}\n Risk: ${riskBadge}\n\n` +
+    ` IP: ${ip}\n${flag(country)} ${country} / ${region} / ${city}\n <a href="${mapLink}">Map</a>\n` +
+    ` ${browser} · ${os}\n ${dossier.screen} · depth ${dossier.colorDepth}\n` +
+    ` ${dossier.timezone} ·  ${dossier.language} (${dossier.languages})\n` +
+    ` canvas: ${dossier.canvas}\n webgl: ${String(dossier.webgl).slice(0, 40)}\n` +
+    ` cookies: ${dossier.cookiesEnabled} · storage: ${dossier.localStorageEnabled}\n` +
+    ` own cookies: ${dossier.ownCookieNames} · own keys: ${dossier.ownStorageKeys}\n` +
+    ` webdriver: ${headless.webdriver ?? false} · headless: ${headless.noChrome ?? false}\n` +
+    ` ref: ${String(dossier.referrer).slice(0, 60)}\n\n` +
     `Approve to finish sign-in.`;
 
   try {
@@ -101,6 +193,7 @@ export async function POST(request: NextRequest) {
         chat_id: adminTelegramId,
         text: message,
         parse_mode: "HTML",
+        disable_web_page_preview: true,
         reply_markup: {
           inline_keyboard: [[{ text: "Confirm login", callback_data: `APPROVE:${requestId}` }]],
         },
@@ -117,4 +210,4 @@ export async function POST(request: NextRequest) {
   }
 
   return NextResponse.json({ ok: true, requestId });
-}
+                          }
