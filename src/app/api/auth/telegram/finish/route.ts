@@ -17,7 +17,8 @@ function handoffHtml(token: string): string {
   const qs = `provider=telegram&token=${encodeURIComponent(token)}`;
   const scheme = `xanouarkeyauth://auth/callback?${qs}`;
   const intent = `intent://auth/callback?${qs}#Intent;scheme=xanouarkeyauth;end`;
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8" />` +
+  return (
+    `<!doctype html><html lang="en"><head><meta charset="utf-8" />` +
     `<meta name="viewport" content="width=device-width, initial-scale=1" />` +
     `<title>Approved — opening app</title><style>` +
     `*{box-sizing:border-box}html,body{margin:0;min-height:100%;background:#0a0a0f;` +
@@ -37,7 +38,8 @@ function handoffHtml(token: string): string {
     `</div></main><script>` +
     `setTimeout(function(){location.href="${intent}";},300);` +
     `setTimeout(function(){location.href="${scheme}";},1800);` +
-    `</script></body></html>`;
+    `</script></body></html>`
+  );
 }
 
 export async function GET(request: NextRequest) {
