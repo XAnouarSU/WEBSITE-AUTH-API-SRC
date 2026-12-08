@@ -1,8 +1,0 @@
-{
-  "crons": [
-    {
-      "path": "/api/security/run-recbrows",
-      "schedule": "* * * * *"
-    }
-  ]
-}
