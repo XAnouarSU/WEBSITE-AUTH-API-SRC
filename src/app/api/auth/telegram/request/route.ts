@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
 import { query } from "@/lib/db";
-import { getRequestIp, serverErrorResponse } from "@/lib/db";
-import { checkRateLimit } from "@/lib/rate-limit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,78 +15,45 @@ export async function POST(request: NextRequest) {
   const expectedPhone = (process.env.ADMIN_PHONE_NUMBER ?? "").trim();
 
   if (!botToken || !adminTelegramId || !expectedPhone) {
-    return NextResponse.json(
-      { ok: false, error: "Telegram login is not configured on this server." },
-      { status: 503 },
-    );
+    return NextResponse.json({ ok: false, error: "Telegram login is not configured." }, { status: 503 });
   }
 
+  let body: any;
   try {
-    const ip = getRequestIp(
-      request.headers.get("x-forwarded-for"),
-      request.headers.get("x-real-ip"),
-    );
-    const limit = await checkRateLimit("telegram-request", ip || "unknown", 3, 60);
-    if (limit.limited) {
-      return NextResponse.json(
-        { ok: false, error: "Too many requests. Wait a minute." },
-        { status: 429 },
-      );
-    }
+    body = await request.json();
   } catch {
-    return NextResponse.json({ ok: false, error: "Server error." }, { status: 500 });
+    return NextResponse.json({ ok: false, error: "Invalid JSON." }, { status: 400 });
   }
 
-  let phone = "";
-  try {
-    const body = await request.json();
-    phone = typeof body?.phone === "string" ? body.phone : "";
-  } catch {
-    return NextResponse.json({ ok: false, error: "Invalid JSON payload." }, { status: 400 });
-  }
+  const phone = typeof body?.phone === "string" ? body.phone.trim() : "";
+  const source = body?.source === "app" ? "app" : "web";
 
   if (!phone || normalizePhone(phone) !== normalizePhone(expectedPhone)) {
-    return NextResponse.json(
-      { ok: false, error: "Phone number does not match this account." },
-      { status: 403 },
-    );
+    return NextResponse.json({ ok: false, error: "Phone number does not match this account." }, { status: 403 });
   }
 
   const requestId = crypto.randomUUID();
 
   try {
-    await query(
-      "INSERT INTO login_requests (id, phone, status) VALUES ($1, $2, 'pending')",
-      [requestId, phone],
-    );
-  } catch (error) {
-    const failure = serverErrorResponse(error);
-    return NextResponse.json({ ok: false, error: failure.error }, { status: failure.status });
+    await query("INSERT INTO login_requests (id, phone, status) VALUES ($1, $2, 'pending')", [requestId, phone]);
+  } catch {
+    return NextResponse.json({ ok: false, error: "Database error." }, { status: 500 });
   }
 
   try {
-    const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+    await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         chat_id: adminTelegramId,
-        text: `XANOUAR KEYAUTH — login request\nPhone: ${phone}\nRequest: ${requestId.slice(0, 8)}\n\nApprove to finish sign-in.`,
+        text: `XANOUAR — Login Request\n\n📱 Phone: ${phone}\n🆔 Request: ${requestId.slice(0, 8)}\n\nApprove to finish sign-in.`,
         reply_markup: {
           inline_keyboard: [[{ text: "Confirm login", callback_data: `APPROVE:${requestId}` }]],
         },
       }),
-      signal: AbortSignal.timeout(8_000),
     });
-    const data = await res.json();
-    if (!data.ok) {
-      await query("UPDATE login_requests SET status = 'failed' WHERE id = $1", [requestId]);
-      return NextResponse.json(
-        { ok: false, error: "Telegram rejected the message. Press /start with the bot first." },
-        { status: 502 },
-      );
-    }
   } catch {
-    return NextResponse.json({ ok: false, error: "Could not reach Telegram." }, { status: 502 });
+    return NextResponse.json({ ok: false, error: "Could not send Telegram message." }, { status: 502 });
   }
 
   return NextResponse.json({ ok: true, requestId });
