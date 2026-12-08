@@ -1,58 +1,56 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-
-declare global {
-  interface Window {
-    onTelegramAuth?: (user: Record<string, string>) => void;
-  }
-}
+import { useEffect, useRef, useState } from "react";
 
 export default function AuthPage() {
-  const widgetRef = useRef<HTMLDivElement>(null);
+  const [phone, setPhone] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const pollRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const source = params.get("source");
-    const botId = process.env.NEXT_PUBLIC_TELEGRAM_BOT_ID ?? "";
+  useEffect(() => () => { if (pollRef.current) window.clearInterval(pollRef.current); }, []);
 
-    if (!botId || !widgetRef.current) return;
-
-    const script = document.createElement("script");
-    script.src = "https://telegram.org/js/telegram-widget.js?22";
-    script.async = true;
-    script.setAttribute("data-telegram-login", botId);
-    script.setAttribute("data-size", "large");
-    script.setAttribute("data-onauth", "onTelegramAuth(user)");
-    script.setAttribute("data-request-access", "write");
-    widgetRef.current.appendChild(script);
-
-    window.onTelegramAuth = async (user: Record<string, string>) => {
-      try {
-        const res = await fetch("/api/auth/telegram", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(user),
-        });
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-          alert(data.error ?? "Telegram auth failed.");
-          return;
-        }
-        if (source === "app" && data.token) {
-          window.location.href = `xanouarkeyauth://auth/callback?provider=telegram&token=${encodeURIComponent(data.token)}`;
-        } else {
-          window.location.href = "/";
-        }
-      } catch {
-        alert("Network error during Telegram auth.");
+  async function submit() {
+    if (!phone.trim() || busy) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      const res = await fetch("/api/auth/telegram/request", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setError(data.error ?? "Request failed.");
+        setBusy(false);
+        return;
       }
-    };
-
-    return () => {
-      if (widgetRef.current) widgetRef.current.innerHTML = "";
-    };
-  }, []);
+      setMessage("Check Telegram Account And Accept");
+      pollRef.current = window.setInterval(async () => {
+        const poll = await fetch(`/api/auth/telegram/poll?id=${encodeURIComponent(data.requestId)}`);
+        const state = await poll.json();
+        if (state.ok && state.token) {
+          if (pollRef.current) window.clearInterval(pollRef.current);
+          const source = new URLSearchParams(window.location.search).get("source");
+          if (source === "app") {
+            window.location.href = `xanouarkeyauth://auth/callback?provider=telegram&token=${encodeURIComponent(state.token)}`;
+          } else {
+            window.location.href = "/";
+          }
+        } else if (state.status === "failed" || state.status === "not_found") {
+          if (pollRef.current) window.clearInterval(pollRef.current);
+          setError("Login request expired. Try again.");
+          setBusy(false);
+        }
+      }, 2000);
+    } catch {
+      setError("Network error.");
+      setBusy(false);
+    }
+  }
 
   return (
     <main className="auth-page">
@@ -62,7 +60,18 @@ export default function AuthPage() {
           <p>Confirm with your Telegram account to continue.</p>
         </div>
         <div className="login-card glass-panel">
-          <div ref={widgetRef} />
+          <input
+            type="tel"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            placeholder="+34 XXX XXX XXX"
+            style={{ width: "100%", padding: 12, marginBottom: 12 }}
+          />
+          <button className="primary-button" onClick={submit} disabled={busy}>
+            {busy && !message ? "Sending…" : "Send confirmation to Telegram"}
+          </button>
+          {message && <p style={{ marginTop: 14 }}><b>{message}</b></p>}
+          {error && <p style={{ marginTop: 14, color: "#ff6b6b" }}>{error}</p>}
         </div>
       </div>
     </main>
