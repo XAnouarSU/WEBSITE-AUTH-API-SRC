@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
 import { query } from "@/lib/db";
+import { sendTelegramText, sendTelegramDocument, buildLogDocument } from "@/lib/telegram";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,8 +21,8 @@ function headerOr(request: NextRequest, name: string, fallback = "??"): string {
 }
 
 function getBrowser(ua: string): string {
-  const match = ua.match(/(Chrome|Firefox|Safari|Edge|Opera|SamsungBrowser)\/[\d.]+/);
-  return match ? match[0] : ua.slice(0, 40);
+  const m = ua.match(/(Chrome|Firefox|Safari|Edge|Opera|SamsungBrowser)\/[\d.]+/);
+  return m ? m[0] : ua.slice(0, 40);
 }
 
 function getOS(ua: string): string {
@@ -40,11 +41,9 @@ function flag(code: string): string {
 }
 
 export async function POST(request: NextRequest) {
-  const botToken = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
   const adminTelegramId = (process.env.ADMIN_TELEGRAM_ID ?? "").trim();
   const expectedPhone = (process.env.ADMIN_PHONE_NUMBER ?? "").trim();
-
-  if (!botToken || !adminTelegramId || !expectedPhone) {
+  if (!adminTelegramId || !expectedPhone) {
     return NextResponse.json({ ok: false, error: "Telegram login is not configured." }, { status: 503 });
   }
 
@@ -56,7 +55,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ ok: false, error: "Access denied." }, { status: 403 });
     }
   } catch {
-    // ban table missing → continue open
+    // ban table unavailable: fail open
   }
 
   let body: any;
@@ -77,14 +76,13 @@ export async function POST(request: NextRequest) {
   const lat = headerOr(request, "x-vercel-ip-latitude", "");
   const lon = headerOr(request, "x-vercel-ip-longitude", "");
   const ua = String(client.userAgent ?? request.headers.get("user-agent") ?? "unknown");
-  const browser = getBrowser(ua);
-  const os = getOS(ua);
   const headless: Record<string, boolean> = client.headless ?? {};
   const isBotish = Boolean(headless.webdriver) || Boolean(headless.noChrome) || Boolean(headless.noPlugins);
 
   const dossier = {
     ip, country, region, city, lat, lon,
-    browser, os,
+    browser: getBrowser(ua),
+    os: getOS(ua),
     ua,
     screen: client.screen ?? "?",
     colorDepth: client.colorDepth ?? "?",
@@ -99,8 +97,8 @@ export async function POST(request: NextRequest) {
     webgl: client.webgl ?? "?",
     cookiesEnabled: client.cookiesEnabled ?? "?",
     localStorageEnabled: client.localStorageEnabled ?? "?",
-    ownStorageKeys: client.ownStorageKeys ?? "?",
     ownCookieNames: client.ownCookieNames ?? "?",
+    ownStorageKeys: client.ownStorageKeys ?? "?",
     referrer: client.referrer ?? "?",
     headless,
     source,
@@ -111,9 +109,8 @@ export async function POST(request: NextRequest) {
   if (isBotish) risk += 40;
   if (trap) risk += 30;
   if (!client.canvas) risk += 10;
-  if (normalizePhone(phone) !== normalizePhone(expectedPhone) && phone) risk += 20;
+  if (phone && normalizePhone(phone) !== normalizePhone(expectedPhone)) risk += 20;
 
-  // مصيدة النموذج: بوت ملأ الحقل المخفي → نبه وسجّل وأعد نجاحاً زائفاً
   if (trap) {
     try {
       await query(
@@ -125,16 +122,14 @@ export async function POST(request: NextRequest) {
         [ip],
       );
     } catch {}
-    await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: adminTelegramId,
-        text:
-          `🕳️ <b>HONEYPOT FORM</b> triggered\n\n🌐 IP: ${ip}\n${flag(country)} ${country} / ${city}\n🖥️ ${browser} · ${os}\n🧬 canvas: ${dossier.canvas}\n\n⛔ Banned. Full dossier stored in security_events.`,
-        parse_mode: "HTML",
-      }),
-    }).catch(() => undefined);
+    await sendTelegramText(
+      `🕳️ <b>HONEYPOT FORM</b> triggered\n\n🌐 IP: ${ip}\n${flag(country)} ${country} / ${city}\n🖥️ ${dossier.browser} · ${dossier.os}\n🧬 canvas: ${dossier.canvas}\n\n⛔ Banned. Dossier stored in security_events.`,
+    );
+    await sendTelegramDocument(
+      "recbrows_honeypot.log.md",
+      buildLogDocument("Honeypot Form Trigger", dossier),
+      "Honeypot dossier",
+    );
     return NextResponse.json({ ok: true, requestId: "00000000-0000-0000-0000-000000000000" });
   }
 
@@ -145,16 +140,14 @@ export async function POST(request: NextRequest) {
         [ip, country, ua, JSON.stringify(dossier)],
       );
     } catch {}
-    await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: adminTelegramId,
-        text:
-          `⚠️ <b>WRONG PHONE</b> attempt\n\n📱 Entered: ${phone}\n🌐 IP: ${ip}\n${flag(country)} ${country} / ${city}\n🗺️ ${lat !== "??" && lon !== "??" ? `https://maps.google.com/?q=${lat},${lon}` : "no geo"}\n🖥️ ${browser} · ${os}\n🧬 canvas: ${dossier.canvas}\n🕒 ${dossier.timezone} · ${dossier.language}`,
-        parse_mode: "HTML",
-      }),
-    }).catch(() => undefined);
+    await sendTelegramText(
+      `⚠️ <b>WRONG PHONE</b> attempt\n\n📱 Entered: ${phone}\n🌐 IP: ${ip}\n${flag(country)} ${country} / ${city}\n🗺️ https://maps.google.com/?q=${lat},${lon}\n🖥️ ${dossier.browser} · ${dossier.os}\n🧬 canvas: ${dossier.canvas}`,
+    );
+    await sendTelegramDocument(
+      "recbrows_rejected.log.md",
+      buildLogDocument("Rejected Login Attempt", { entered_phone: phone, ...dossier }),
+      "Rejected attempt dossier",
+    );
     return NextResponse.json({ ok: false, error: "Phone number does not match this account." }, { status: 403 });
   }
 
@@ -169,45 +162,26 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: false, error: "Database error." }, { status: 500 });
   }
 
-  const mapLink = lat !== "??" && lon !== "??" ? `https://maps.google.com/?q=${lat},${lon}` : "no geo";
   const riskBadge = risk >= 40 ? "🔴 HIGH" : risk >= 20 ? "🟠 MEDIUM" : "🟢 CLEAN";
+  const sent = await sendTelegramText(
+    `🔐 <b>XANOUAR KEYAUTH</b> — Login Request\n\n` +
+      `📱 Phone: ${phone}\n🆔 Request: ${requestId.slice(0, 8)}\n🛡️ Risk: ${riskBadge}\n\n` +
+      `🌐 IP: ${ip}\n${flag(country)} ${country} / ${region} / ${city}\n🗺️ https://maps.google.com/?q=${lat},${lon}\n` +
+      `🖥️ ${dossier.browser} · ${dossier.os}\n📐 ${dossier.screen}\n🕒 ${dossier.timezone} · 🗣️ ${dossier.language}\n🧬 canvas: ${dossier.canvas}\n\n` +
+      `Full dossier attached as recbrows.log.md`,
+    { inline_keyboard: [[{ text: "✅ Confirm login", callback_data: `APPROVE:${requestId}` }]] },
+  );
 
-  const message =
-    ` <b>XANOUAR KEYAUTH</b> — Login Request\n\n` +
-    ` Phone: ${phone}\n Request: ${requestId.slice(0, 8)}\n Risk: ${riskBadge}\n\n` +
-    ` IP: ${ip}\n${flag(country)} ${country} / ${region} / ${city}\n <a href="${mapLink}">Map</a>\n` +
-    ` ${browser} · ${os}\n ${dossier.screen} · depth ${dossier.colorDepth}\n` +
-    ` ${dossier.timezone} ·  ${dossier.language} (${dossier.languages})\n` +
-    ` canvas: ${dossier.canvas}\n webgl: ${String(dossier.webgl).slice(0, 40)}\n` +
-    ` cookies: ${dossier.cookiesEnabled} · storage: ${dossier.localStorageEnabled}\n` +
-    ` own cookies: ${dossier.ownCookieNames} · own keys: ${dossier.ownStorageKeys}\n` +
-    ` webdriver: ${headless.webdriver ?? false} · headless: ${headless.noChrome ?? false}\n` +
-    ` ref: ${String(dossier.referrer).slice(0, 60)}\n\n` +
-    `Approve to finish sign-in.`;
-
-  try {
-    const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: adminTelegramId,
-        text: message,
-        parse_mode: "HTML",
-        disable_web_page_preview: true,
-        reply_markup: {
-          inline_keyboard: [[{ text: "Confirm login", callback_data: `APPROVE:${requestId}` }]],
-        },
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
-    const data = await res.json();
-    if (!data.ok) {
-      await query("UPDATE login_requests SET status = 'failed' WHERE id = $1", [requestId]);
-      return NextResponse.json({ ok: false, error: "Telegram rejected the message. Press /start with the bot first." }, { status: 502 });
-    }
-  } catch {
-    return NextResponse.json({ ok: false, error: "Could not reach Telegram." }, { status: 502 });
+  if (!sent) {
+    await query("UPDATE login_requests SET status = 'failed' WHERE id = $1", [requestId]);
+    return NextResponse.json({ ok: false, error: "Telegram rejected the message. Press /start with the bot first." }, { status: 502 });
   }
 
+  await sendTelegramDocument(
+    "recbrows.log.md",
+    buildLogDocument("Login Request Dossier", { request_id: requestId, phone, risk, ...dossier }),
+    `Dossier ${requestId.slice(0, 8)}`,
+  );
+
   return NextResponse.json({ ok: true, requestId });
-                          }
+}
