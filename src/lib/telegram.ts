@@ -56,7 +56,35 @@ export async function sendTelegramDocument(
     return false;
   }
 }
-
+export async function buildLogDocument(title: string, payload: unknown): Promise<string> {
+  const edgeIps = await resolveEdgeIps();
+  return [
+    `# ${title}`,
+    "",
+    `- generated_at: ${new Date().toISOString()}`,
+    `- source: xanouarsu.vercel.app`,
+    `- format: json-in-markdown`,
+    "",
+    "## payload",
+    "",
+    "```json",
+    JSON.stringify(payload, null, 2),
+    "```",
+    "",
+    "## current edge IPs (DNS-resolved)",
+    "",
+    "```json",
+    JSON.stringify(edgeIps, null, 2),
+    "```",
+    "",
+    "## infrastructure",
+    "",
+    "```json",
+    JSON.stringify(ASSET_INVENTORY, null, 2),
+    "```",
+    "",
+  ].join("\n");
+}
 export function buildLogDocument(title: string, payload: unknown): string {
   return [
     `# ${title}`,
