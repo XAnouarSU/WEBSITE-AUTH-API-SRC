@@ -1,15 +1,6 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import crypto from "crypto";
-
-function signSession(payload: Record<string, unknown>, secret: string): string {
-  const encodedPayload = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const signature = crypto
-    .createHmac("sha256", secret)
-    .update(encodedPayload)
-    .digest("base64url");
-  return `${encodedPayload}.${signature}`;
-}
+import { createSessionToken, SESSION_COOKIE } from "@/lib/auth";
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
@@ -77,24 +68,12 @@ export async function GET(request: Request) {
     );
   }
 
-  const now = Math.floor(Date.now() / 1000);
-  const sessionToken = signSession(
-    {
-      sub: username,
-      provider: "github",
-      iat: now,
-      exp: now + 60 * 60 * 24,
-    },
-    sessionSecret
-  );
+  const { token: sessionToken } = createSessionToken();
 
   if (source === "app") {
-    const res = NextResponse.json({
-      ok: true,
-      provider: "github",
-      username,
-      token: sessionToken,
-    });
+    const res = NextResponse.redirect(
+      `xanouarkeyauth://auth/callback?provider=github&token=${encodeURIComponent(sessionToken)}`
+    );
     res.cookies.delete("gh_oauth_state");
     return res;
   }
@@ -102,7 +81,7 @@ export async function GET(request: Request) {
   const origin = `${url.protocol}//${url.host}`;
   const response = NextResponse.redirect(`${origin}/`);
   response.cookies.delete("gh_oauth_state");
-  response.cookies.set("admin_session", sessionToken, {
+  response.cookies.set(SESSION_COOKIE, sessionToken, {
     httpOnly: true,
     secure: true,
     sameSite: "lax",
