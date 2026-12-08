@@ -5,7 +5,6 @@ import { useEffect, useState } from "react";
 export default function AuthPage() {
   const [phone, setPhone] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
   const [widgetReady, setWidgetReady] = useState(false);
 
   useEffect(() => {
@@ -14,28 +13,10 @@ export default function AuthPage() {
     if (e) setError(decodeURIComponent(e));
   }, []);
 
-  async function submitPhone() {
+  function showWidget() {
     if (!phone.trim()) { setError("Enter your phone number first."); return; }
-    setBusy(true);
     setError("");
-    try {
-      const source = new URLSearchParams(window.location.search).get("source") ?? "web";
-      const res = await fetch("/api/auth/telegram/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone, source }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        setError(data.error ?? "Could not start Telegram login.");
-        setBusy(false);
-        return;
-      }
-      setWidgetReady(true);
-    } catch (e) {
-      setError(String(e));
-      setBusy(false);
-    }
+    setWidgetReady(true);
   }
 
   useEffect(() => {
@@ -98,11 +79,11 @@ export default function AuthPage() {
                 borderRadius: 10, color: "#fff", fontSize: 15, outline: "none", boxSizing: "border-box",
               }}
             />
-            <button onClick={submitPhone} disabled={busy} style={{
-              width: "100%", padding: "14px", background: busy ? "#333" : "linear-gradient(135deg, #0088cc, #005f8c)",
-              border: "none", borderRadius: 10, color: "#fff", fontSize: 15, fontWeight: 600, cursor: busy ? "wait" : "pointer",
+            <button onClick={showWidget} style={{
+              width: "100%", padding: "14px", background: "linear-gradient(135deg, #0088cc, #005f8c)",
+              border: "none", borderRadius: 10, color: "#fff", fontSize: 15, fontWeight: 600, cursor: "pointer",
             }}>
-              {busy ? "Verifying…" : "Continue with Telegram"}
+              Continue with Telegram
             </button>
           </>
         ) : (
