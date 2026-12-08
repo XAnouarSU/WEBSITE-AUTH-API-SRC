@@ -5,65 +5,36 @@ import { useEffect, useState } from "react";
 export default function AuthPage() {
   const [phone, setPhone] = useState("");
   const [error, setError] = useState("");
-  const [source, setSource] = useState("web");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    setSource(params.get("source") ?? "web");
     const e = params.get("error");
     if (e) setError(decodeURIComponent(e));
   }, []);
 
   async function startOIDC() {
-    if (!phone.trim()) {
-      setError("Enter your phone number first.");
-      return;
+    if (!phone.trim()) { setError("Enter your phone number first."); return; }
+    setBusy(true);
+    setError("");
+    try {
+      const source = new URLSearchParams(window.location.search).get("source") ?? "web";
+      const res = await fetch("/api/auth/telegram/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone, source }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setError(data.error ?? "Could not start Telegram login.");
+        setBusy(false);
+        return;
+      }
+      window.location.href = data.url;
+    } catch (e) {
+      setError(String(e));
+      setBusy(false);
     }
-
-    const botId = process.env.NEXT_PUBLIC_TELEGRAM_BOT_ID ?? "";
-    if (!botId) {
-      setError("NEXT_PUBLIC_TELEGRAM_BOT_ID is not configured.");
-      return;
-    }
-
-    // Generate PKCE using Web Crypto API
-    const codeVerifierBytes = new Uint8Array(32);
-    crypto.getRandomValues(codeVerifierBytes);
-    const codeVerifier = btoa(String.fromCharCode(...codeVerifierBytes))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-
-    const encoder = new TextEncoder();
-    const data = encoder.encode(codeVerifier);
-    const hashBuffer = await crypto.subtle.digest("SHA-256", data);
-    const hashArray = new Uint8Array(hashBuffer);
-    const codeChallenge = btoa(String.fromCharCode(...hashArray))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-
-    const stateBytes = new Uint8Array(16);
-    crypto.getRandomValues(stateBytes);
-    const state = Array.from(stateBytes)
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-
-    sessionStorage.setItem("oidc_state", state);
-    sessionStorage.setItem("oidc_code_verifier", codeVerifier);
-    sessionStorage.setItem("oidc_phone", phone);
-
-    const params = new URLSearchParams({
-      client_id: botId,
-      redirect_uri: `${window.location.origin}/api/auth/telegram/callback`,
-      response_type: "code",
-      scope: "openid profile phone",
-      state: state,
-      code_challenge: codeChallenge,
-      code_challenge_method: "S256",
-    });
-
-    window.location.href = `https://oauth.telegram.org/auth?${params.toString()}`;
   }
 
   return (
@@ -93,18 +64,18 @@ export default function AuthPage() {
         <label style={{ display: "block", fontSize: 12, color: "#aaa", marginBottom: 6 }}>Phone number</label>
         <input
           type="tel" value={phone} onChange={(e) => setPhone(e.target.value)}
-          placeholder="+212 6XX XXX XXX"
+          placeholder="+XXX XXX XXX XXX"
           style={{
             width: "100%", padding: "12px 14px", marginBottom: 16,
             background: "rgba(0,0,0,0.4)", border: "1px solid rgba(255,255,255,0.12)",
             borderRadius: 10, color: "#fff", fontSize: 15, outline: "none", boxSizing: "border-box",
           }}
         />
-        <button onClick={startOIDC} style={{
-          width: "100%", padding: "14px", background: "linear-gradient(135deg, #0088cc, #005f8c)",
-          border: "none", borderRadius: 10, color: "#fff", fontSize: 15, fontWeight: 600, cursor: "pointer",
+        <button onClick={startOIDC} disabled={busy} style={{
+          width: "100%", padding: "14px", background: busy ? "#333" : "linear-gradient(135deg, #0088cc, #005f8c)",
+          border: "none", borderRadius: 10, color: "#fff", fontSize: 15, fontWeight: 600, cursor: busy ? "wait" : "pointer",
         }}>
-          Continue with Telegram
+          {busy ? "Redirecting…" : "Continue with Telegram"}
         </button>
 
         {error && (
