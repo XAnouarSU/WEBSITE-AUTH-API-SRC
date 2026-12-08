@@ -49,10 +49,12 @@ export async function POST(request: NextRequest) {
   const codeHash = crypto.createHash("sha256").update(code).digest("hex");
 
   try {
+    
     await query(
-      "INSERT INTO phone_otp (id, phone, code_hash, expires_at) VALUES ($1, $2, $3, NOW() + INTERVAL '5 minutes')",
-      [crypto.randomUUID(), phone, codeHash],
-    );
+  "INSERT INTO phone_otp (id, phone, code_hash, expires_at) VALUES ($1, $2, $3, NOW() + INTERVAL '5 minutes')",
+  [id, phone, codeHash],
+);
+
   } catch {
     return NextResponse.json({ ok: false, error: "Database error — apply sql/schema.sql." }, { status: 500 });
   }
