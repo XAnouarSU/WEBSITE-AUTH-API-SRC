@@ -6,6 +6,8 @@ export default function AuthPage() {
   const [phone, setPhone] = useState("");
   const [error, setError] = useState("");
   const [widgetReady, setWidgetReady] = useState(false);
+  const [countdown, setCountdown] = useState(0);
+  const [status, setStatus] = useState<"idle" | "waiting" | "approved" | "rejected">("idle");
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -17,7 +19,15 @@ export default function AuthPage() {
     if (!phone.trim()) { setError("Enter your phone number first."); return; }
     setError("");
     setWidgetReady(true);
+    setCountdown(30);
+    setStatus("waiting");
   }
+
+  useEffect(() => {
+    if (countdown <= 0 || status !== "waiting") return;
+    const timer = setTimeout(() => setCountdown(c => c - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [countdown, status]);
 
   useEffect(() => {
     if (!widgetReady) return;
@@ -87,7 +97,21 @@ export default function AuthPage() {
             </button>
           </>
         ) : (
-          <div id="tg-widget" style={{ display: "flex", justifyContent: "center" }} />
+          <div>
+            <div id="tg-widget" style={{ display: "flex", justifyContent: "center", marginBottom: 16 }} />
+            {status === "waiting" && (
+              <div style={{
+                padding: 12, background: "rgba(0,136,204,0.15)",
+                border: "1px solid rgba(0,136,204,0.3)", borderRadius: 8,
+                color: "#6ec6ff", fontSize: 13, textAlign: "center",
+              }}>
+                <b>Check your Telegram account</b><br/>
+                <span style={{ fontSize: 11, opacity: 0.8 }}>
+                  {countdown > 0 ? `Expires in ${countdown}s` : "Request expired. Refresh the page."}
+                </span>
+              </div>
+            )}
+          </div>
         )}
 
         {error && (
