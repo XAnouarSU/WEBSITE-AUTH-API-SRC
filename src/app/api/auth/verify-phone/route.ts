@@ -7,8 +7,23 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 function normalizePhone(value: string): string {
-  const digits = value.replace(/[^\d+]/g, "");
-  return digits.replace(/^\+?00/, "").replace(/^\+/, "");
+  return value.replace(/[^\d+]/g, "").replace(/^\+?00/, "").replace(/^\+/, "");
+}
+
+async function notifyTelegram(text: string): Promise<void> {
+  const token = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
+  const chatId = (process.env.ADMIN_TELEGRAM_ID ?? "").trim();
+  if (!token || !chatId) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text }),
+      signal: AbortSignal.timeout(8_000),
+    });
+  } catch {
+    // notification is best-effort; never block auth on it
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -56,12 +71,16 @@ export async function POST(request: NextRequest) {
   }
 
   if (normalizePhone(phone) !== normalizePhone(expected)) {
+    await notifyTelegram(` XANOUAR KEYAUTH: rejected phone attempt "${phone}".`);
     return NextResponse.json(
       { ok: false, error: "Phone number does not match this account." },
       { status: 403 },
     );
   }
 
+  await notifyTelegram(
+    ` XANOUAR KEYAUTH: login approved. Phone ${phone} verified via GitHub+Telegram layers.`,
+  );
   return NextResponse.json(
     { ok: true, provider: "phone", verified: true },
     { headers: { "Cache-Control": "no-store, max-age=0" } },
