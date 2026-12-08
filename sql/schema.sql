@@ -133,3 +133,14 @@ CREATE TRIGGER trg_panel_settings_updated_at BEFORE UPDATE ON panel_settings FOR
 
 DROP TRIGGER IF EXISTS trg_free_key_settings_updated_at ON free_key_settings;
 CREATE TRIGGER trg_free_key_settings_updated_at BEFORE UPDATE ON free_key_settings FOR EACH ROW EXECUTE FUNCTION set_updated_at_timestamp();
+
+-- TELEGRAM OTP (phone -> code via bot -> session)
+CREATE TABLE IF NOT EXISTS phone_otp (
+  id UUID PRIMARY KEY,
+  phone VARCHAR(32) NOT NULL,
+  code_hash CHAR(64) NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_phone_otp_phone ON phone_otp (phone, created_at DESC);
