@@ -1,97 +1,111 @@
 import { NextRequest, NextResponse } from "next/server";
+import crypto from "node:crypto";
 import { createSessionToken, setSessionCookie } from "@/lib/auth";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+function sign(value: string): string {
+  const secret = process.env.ADMIN_SESSION_SECRET ?? "";
+  return crypto.createHmac("sha256", secret).update(value).digest("hex");
+}
+
+function readCookie(raw: string | undefined): { state: string; codeVerifier: string; phone: string; source: string } | null {
+  if (!raw) return null;
+  const dot = raw.lastIndexOf(".");
+  if (dot < 0) return null;
+  const payload = raw.slice(0, dot);
+  const sig = raw.slice(dot + 1);
+  const a = Buffer.from(sig, "hex");
+  const b = Buffer.from(sign(payload), "hex");
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    return JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
 
 function normalizePhone(value: string): string {
   return value.replace(/[^\d+]/g, "").replace(/^\+?00/, "").replace(/^\+/, "");
 }
 
 export async function GET(request: NextRequest) {
+  const fail = (msg: string) => {
+    const url = new URL("/auth", request.nextUrl.origin);
+    url.searchParams.set("error", msg);
+    const res = NextResponse.redirect(url.toString());
+    res.cookies.delete("tg_oidc");
+    return res;
+  };
+
   const code = request.nextUrl.searchParams.get("code");
   const state = request.nextUrl.searchParams.get("state");
-  const error = request.nextUrl.searchParams.get("error");
+  const oauthError = request.nextUrl.searchParams.get("error");
 
-  const storedState = typeof window !== "undefined" ? sessionStorage.getItem("oidc_state") : null;
-  const codeVerifier = typeof window !== "undefined" ? sessionStorage.getItem("oidc_code_verifier") : null;
-  const phone = typeof window !== "undefined" ? sessionStorage.getItem("oidc_phone") : null;
+  if (oauthError) return fail(`Telegram: ${oauthError}`);
+  if (!code || !state) return fail("Missing code or state.");
 
-  if (error) {
-    const url = new URL("/auth", request.nextUrl.origin);
-    url.searchParams.set("error", error);
-    return NextResponse.redirect(url.toString());
-  }
+  const stored = readCookie(request.cookies.get("tg_oidc")?.value);
+  if (!stored || stored.state !== state) return fail("Invalid OIDC state. Restart the sign-in.");
 
-  if (!code || !state || state !== storedState || !codeVerifier || !phone) {
-    const url = new URL("/auth", request.nextUrl.origin);
-    url.searchParams.set("error", "Invalid OIDC state");
-    return NextResponse.redirect(url.toString());
-  }
-
-  const botId = process.env.NEXT_PUBLIC_TELEGRAM_BOT_ID ?? "";
-  const botSecret = process.env.TELEGRAM_BOT_SECRET ?? "";
+  const botId = (process.env.NEXT_PUBLIC_TELEGRAM_BOT_ID ?? "").trim();
+  const botToken = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
   const adminTelegramId = (process.env.ADMIN_TELEGRAM_ID ?? "").trim();
   const expectedPhone = (process.env.ADMIN_PHONE_NUMBER ?? "").trim();
 
-  if (!botId || !botSecret || !adminTelegramId || !expectedPhone) {
-    const url = new URL("/auth", request.nextUrl.origin);
-    url.searchParams.set("error", "Server not configured");
-    return NextResponse.redirect(url.toString());
+  if (!botId || !botToken || !adminTelegramId || !expectedPhone) {
+    return fail("Server not configured for Telegram OIDC.");
   }
 
-  // Exchange code for tokens
-  const tokenRes = await fetch("https://oauth.telegram.org/token", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      "Authorization": "Basic " + Buffer.from(`${botId}:${botSecret}`).toString("base64"),
-    },
-    body: new URLSearchParams({
-      grant_type: "authorization_code",
-      code,
-      redirect_uri: `${request.nextUrl.origin}/api/auth/telegram/callback`,
-      code_verifier: codeVerifier,
-    }),
-  });
+  const redirectUri = `${request.nextUrl.protocol}//${request.nextUrl.host}/api/auth/telegram/callback`;
 
-  if (!tokenRes.ok) {
-    const url = new URL("/auth", request.nextUrl.origin);
-    url.searchParams.set("error", "Token exchange failed");
-    return NextResponse.redirect(url.toString());
+  let idToken: string | null = null;
+  try {
+    const tokenRes = await fetch("https://oauth.telegram.org/token", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Authorization": "Basic " + Buffer.from(`${botId}:${botToken}`).toString("base64"),
+      },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: stored.codeVerifier,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!tokenRes.ok) {
+      const text = await tokenRes.text();
+      return fail(`Token exchange failed (${tokenRes.status}): ${text.slice(0, 140)}`);
+    }
+    const tokenData = await tokenRes.json();
+    idToken = tokenData.id_token ?? null;
+  } catch (e) {
+    return fail(`Token exchange error: ${e}`);
   }
 
-  const tokenData = await tokenRes.json();
-  const idToken = tokenData.id_token;
+  if (!idToken) return fail("No id_token returned.");
 
-  // Decode ID token (JWT) to get user info
-  const payload = JSON.parse(Buffer.from(idToken.split(".")[1], "base64url").toString());
-  const userId = payload.sub;
-
-  if (userId !== adminTelegramId) {
-    const url = new URL("/auth", request.nextUrl.origin);
-    url.searchParams.set("error", "Unauthorized Telegram account");
-    return NextResponse.redirect(url.toString());
+  let claims: Record<string, unknown>;
+  try {
+    claims = JSON.parse(Buffer.from(idToken.split(".")[1], "base64url").toString("utf8"));
+  } catch {
+    return fail("Could not decode id_token.");
   }
 
-  if (normalizePhone(phone) !== normalizePhone(expectedPhone)) {
-    const url = new URL("/auth", request.nextUrl.origin);
-    url.searchParams.set("error", "Phone number does not match");
-    return NextResponse.redirect(url.toString());
+  if (String(claims.sub ?? "") !== adminTelegramId) return fail("Unauthorized Telegram account.");
+
+  if (normalizePhone(stored.phone) !== normalizePhone(expectedPhone)) {
+    return fail("Phone number does not match this account.");
   }
 
   const { token } = createSessionToken();
-  const source = new URLSearchParams(request.nextUrl.search).get("source") ?? "web";
-
-  if (source === "app") {
-    const res = NextResponse.redirect(
-      `xanouarkeyauth://auth/callback?provider=telegram&token=${encodeURIComponent(token)}`,
-    );
-    setSessionCookie(res, token);
-    return res;
-  }
-
-  const res = NextResponse.redirect(`${request.nextUrl.origin}/`);
+  const res = stored.source === "app"
+    ? NextResponse.redirect(`xanouarkeyauth://auth/callback?provider=telegram&token=${encodeURIComponent(token)}`)
+    : NextResponse.redirect(`${request.nextUrl.origin}/`);
   setSessionCookie(res, token);
+  res.cookies.delete("tg_oidc");
   return res;
 }
