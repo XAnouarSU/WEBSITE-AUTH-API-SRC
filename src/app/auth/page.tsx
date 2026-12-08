@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import crypto from "crypto";
 
 export default function AuthPage() {
   const [phone, setPhone] = useState("");
@@ -27,16 +26,29 @@ export default function AuthPage() {
       return;
     }
 
-    // Generate PKCE code verifier and challenge
-    const codeVerifier = crypto.randomBytes(32).toString("base64url");
-    const codeChallenge = crypto
-      .createHash("sha256")
-      .update(codeVerifier)
-      .digest("base64url");
+    // Generate PKCE using Web Crypto API
+    const codeVerifierBytes = new Uint8Array(32);
+    crypto.getRandomValues(codeVerifierBytes);
+    const codeVerifier = btoa(String.fromCharCode(...codeVerifierBytes))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
 
-    const state = crypto.randomBytes(16).toString("hex");
-    
-    // Store in sessionStorage for verification after redirect
+    const encoder = new TextEncoder();
+    const data = encoder.encode(codeVerifier);
+    const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+    const hashArray = new Uint8Array(hashBuffer);
+    const codeChallenge = btoa(String.fromCharCode(...hashArray))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+
+    const stateBytes = new Uint8Array(16);
+    crypto.getRandomValues(stateBytes);
+    const state = Array.from(stateBytes)
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+
     sessionStorage.setItem("oidc_state", state);
     sessionStorage.setItem("oidc_code_verifier", codeVerifier);
     sessionStorage.setItem("oidc_phone", phone);
