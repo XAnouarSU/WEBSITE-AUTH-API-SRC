@@ -93,7 +93,7 @@ export default function AuthPage() {
           type="tel"
           value={phone}
           onChange={(e) => setPhone(e.target.value)}
-          placeholder="+212 6XX XXX XXX"
+          placeholder="+34 XXX XXX XXX"
           style={{
             width: "100%", padding: "12px 14px", marginBottom: 16,
             background: "rgba(0,0,0,0.4)", border: "1px solid rgba(255,255,255,0.12)",
