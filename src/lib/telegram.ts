@@ -1,5 +1,7 @@
 import "server-only";
 
+import { resolveEdgeIps } from "@/lib/edge-ips";
+
 const API = "https://api.telegram.org";
 
 function token(): string {
