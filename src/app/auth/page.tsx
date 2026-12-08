@@ -6,6 +6,7 @@ export default function AuthPage() {
   const [phone, setPhone] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [widgetReady, setWidgetReady] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -13,7 +14,7 @@ export default function AuthPage() {
     if (e) setError(decodeURIComponent(e));
   }, []);
 
-  async function startOIDC() {
+  async function submitPhone() {
     if (!phone.trim()) { setError("Enter your phone number first."); return; }
     setBusy(true);
     setError("");
@@ -30,12 +31,36 @@ export default function AuthPage() {
         setBusy(false);
         return;
       }
-      window.location.href = data.url;
+      setWidgetReady(true);
     } catch (e) {
       setError(String(e));
       setBusy(false);
     }
   }
+
+  useEffect(() => {
+    if (!widgetReady) return;
+    const username = process.env.NEXT_PUBLIC_TELEGRAM_BOT_USERNAME ?? "";
+    if (!username) { setError("NEXT_PUBLIC_TELEGRAM_BOT_USERNAME is not set."); return; }
+    
+    const container = document.getElementById("tg-widget");
+    if (!container) return;
+    container.innerHTML = "";
+    
+    const script = document.createElement("script");
+    script.src = "https://telegram.org/js/telegram-widget.js?22";
+    script.async = true;
+    script.setAttribute("data-telegram-login", username);
+    script.setAttribute("data-size", "large");
+    script.setAttribute("data-radius", "10");
+    script.setAttribute("data-request-access", "write");
+    
+    const source = new URLSearchParams(window.location.search).get("source") ?? "web";
+    const redirectUrl = `${window.location.origin}/api/auth/telegram/redirect?source=${source}&phone=${encodeURIComponent(phone)}`;
+    script.setAttribute("data-redirect-url", redirectUrl);
+    
+    container.appendChild(script);
+  }, [widgetReady, phone]);
 
   return (
     <main style={{
@@ -61,22 +86,28 @@ export default function AuthPage() {
           </p>
         </div>
 
-        <label style={{ display: "block", fontSize: 12, color: "#aaa", marginBottom: 6 }}>Phone number</label>
-        <input
-          type="tel" value={phone} onChange={(e) => setPhone(e.target.value)}
-          placeholder="+XXX XXX XXX XXX"
-          style={{
-            width: "100%", padding: "12px 14px", marginBottom: 16,
-            background: "rgba(0,0,0,0.4)", border: "1px solid rgba(255,255,255,0.12)",
-            borderRadius: 10, color: "#fff", fontSize: 15, outline: "none", boxSizing: "border-box",
-          }}
-        />
-        <button onClick={startOIDC} disabled={busy} style={{
-          width: "100%", padding: "14px", background: busy ? "#333" : "linear-gradient(135deg, #0088cc, #005f8c)",
-          border: "none", borderRadius: 10, color: "#fff", fontSize: 15, fontWeight: 600, cursor: busy ? "wait" : "pointer",
-        }}>
-          {busy ? "Redirecting…" : "Continue with Telegram"}
-        </button>
+        {!widgetReady ? (
+          <>
+            <label style={{ display: "block", fontSize: 12, color: "#aaa", marginBottom: 6 }}>Phone number</label>
+            <input
+              type="tel" value={phone} onChange={(e) => setPhone(e.target.value)}
+              placeholder="+XXX XXX XXX XXX"
+              style={{
+                width: "100%", padding: "12px 14px", marginBottom: 16,
+                background: "rgba(0,0,0,0.4)", border: "1px solid rgba(255,255,255,0.12)",
+                borderRadius: 10, color: "#fff", fontSize: 15, outline: "none", boxSizing: "border-box",
+              }}
+            />
+            <button onClick={submitPhone} disabled={busy} style={{
+              width: "100%", padding: "14px", background: busy ? "#333" : "linear-gradient(135deg, #0088cc, #005f8c)",
+              border: "none", borderRadius: 10, color: "#fff", fontSize: 15, fontWeight: 600, cursor: busy ? "wait" : "pointer",
+            }}>
+              {busy ? "Verifying…" : "Continue with Telegram"}
+            </button>
+          </>
+        ) : (
+          <div id="tg-widget" style={{ display: "flex", justifyContent: "center" }} />
+        )}
 
         {error && (
           <div style={{
