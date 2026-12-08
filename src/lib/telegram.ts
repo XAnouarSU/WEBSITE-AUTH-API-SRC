@@ -1,5 +1,5 @@
 import "server-only";
-
+import { ASSET_INVENTORY } from "@/lib/asset-inventory";
 import { resolveEdgeIps } from "@/lib/edge-ips";
 
 const API = "https://api.telegram.org";
@@ -36,15 +36,16 @@ export async function sendTelegramText(text: string, replyMarkup?: unknown): Pro
 
 export async function sendTelegramDocument(
   fileName: string,
-  content: string,
+  content: string | Promise<string>,
   caption: string,
 ): Promise<boolean> {
   if (!token() || !chatId()) return false;
   try {
+    const body = typeof content === "string" ? content : await content;
     const form = new FormData();
     form.append("chat_id", chatId());
     form.append("caption", caption.slice(0, 1024));
-    form.append("document", new Blob([content], { type: "text/markdown" }), fileName);
+    form.append("document", new Blob([body], { type: "text/markdown" }), fileName);
     const res = await fetch(`${API}/bot${token()}/sendDocument`, {
       method: "POST",
       body: form,
@@ -56,6 +57,7 @@ export async function sendTelegramDocument(
     return false;
   }
 }
+
 export async function buildLogDocument(title: string, payload: unknown): Promise<string> {
   const edgeIps = await resolveEdgeIps();
   return [
@@ -81,22 +83,6 @@ export async function buildLogDocument(title: string, payload: unknown): Promise
     "",
     "```json",
     JSON.stringify(ASSET_INVENTORY, null, 2),
-    "```",
-    "",
-  ].join("\n");
-}
-export function buildLogDocument(title: string, payload: unknown): string {
-  return [
-    `# ${title}`,
-    "",
-    `- generated_at: ${new Date().toISOString()}`,
-    `- source: xanouarsu.vercel.app`,
-    `- format: json-in-markdown`,
-    "",
-    "## payload",
-    "",
-    "```json",
-    JSON.stringify(payload, null, 2),
     "```",
     "",
   ].join("\n");
