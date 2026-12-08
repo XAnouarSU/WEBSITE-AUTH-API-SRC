@@ -1,39 +1,60 @@
 #!/bin/bash
-# Builds a local recbrows log file: markdown wrapper, json payloads inside.
+# recbrows continuous monitor — one .md log every 60 seconds, JSON inside.
+# Domain: xanouarsu.ccwu.cc
+# Stop: pkill -f recbrows-loop.sh
 
-BASE="https://xanouarsu.vercel.app"
-DATE=$(date +%Y-%m-%d_%H-%M)
-OUT="recbrows_${DATE}.log.md"
+set -euo pipefail
 
-{
-  echo "# recbrows security log"
-  echo ""
-  echo "- generated_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  echo "- source: ${BASE}"
-  echo ""
-  echo "## events (7 days)"
-  echo '```json'
-  curl -s "${BASE}/api/security/export?type=events&days=7&limit=1000"
-  echo ''
-  echo '```'
-  echo ""
-  echo "## login requests (7 days)"
-  echo '```json'
-  curl -s "${BASE}/api/security/export?type=logins&days=7"
-  echo ''
-  echo '```'
-  echo ""
-  echo "## ip bans"
-  echo '```json'
-  curl -s "${BASE}/api/security/export?type=bans"
-  echo ''
-  echo '```'
-  echo ""
-  echo "## stats (7 days)"
-  echo '```json'
-  curl -s "${BASE}/api/security/stats?days=7"
-  echo ''
-  echo '```'
-} > "$OUT"
+BASE="https://xanouarsu.ccwu.cc"
+OUTDIR="recbrows_logs"
+INTERVAL=60
 
-echo "generated: $OUT"
+mkdir -p "$OUTDIR"
+
+echo "[recbrows] starting continuous monitor on ${BASE}"
+echo "[recbrows] logs in ./${OUTDIR}/ — one file every ${INTERVAL}s"
+echo "[recbrows] stop with: pkill -f recbrows-loop.sh"
+echo ""
+
+while true; do
+  TS=$(date -u +%Y-%m-%dT%H-%M-%SZ)
+  TS_HUMAN=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
+  FILE="${OUTDIR}/recbrows_${TS}.log.md"
+
+  EVENTS=$(curl -sf "${BASE}/api/security/export?type=events&days=1&limit=100" 2>/dev/null || echo '{"ok":false,"error":"unreachable"}')
+  LOGINS=$(curl -sf "${BASE}/api/security/export?type=logins&days=1" 2>/dev/null || echo '{"ok":false,"error":"unreachable"}')
+  BANS=$(curl -sf "${BASE}/api/security/export?type=bans" 2>/dev/null || echo '{"ok":false,"error":"unreachable"}')
+  STATS=$(curl -sf "${BASE}/api/security/stats?days=1" 2>/dev/null || echo '{"ok":false,"error":"unreachable"}')
+
+  {
+    echo "# recbrows — continuous monitor"
+    echo ""
+    echo "- target: ${BASE}"
+    echo "- generated_at: ${TS_HUMAN}"
+    echo "- interval: ${INTERVAL}s"
+    echo "- format: json-in-markdown"
+    echo ""
+    echo "## security events (24h)"
+    echo '```json'
+    echo "$EVENTS"
+    echo '```'
+    echo ""
+    echo "## login requests (24h)"
+    echo '```json'
+    echo "$LOGINS"
+    echo '```'
+    echo ""
+    echo "## ip bans (live)"
+    echo '```json'
+    echo "$BANS"
+    echo '```'
+    echo ""
+    echo "## stats (24h)"
+    echo '```json'
+    echo "$STATS"
+    echo '```'
+  } > "$FILE"
+
+  echo "[recbrows] $(date +%H:%M:%S) -> ${FILE}"
+  sleep "$INTERVAL"
+done
