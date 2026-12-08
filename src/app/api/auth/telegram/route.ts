@@ -108,7 +108,7 @@ export async function POST(request: NextRequest) {
 
   try {
     const { token, expiresAt } = createSessionToken();
-    const response = NextResponse.json({ ok: true, provider: "telegram", expiresAt });
+    const response = NextResponse.json({ ok: true, provider: "telegram", expiresAt, token });
     setSessionCookie(response, token);
     response.headers.set("Cache-Control", "no-store, max-age=0");
     return response;
