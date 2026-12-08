@@ -1,10 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
+import crypto from "node:crypto";
 import { query } from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+function safeEqual(a: string, b: string): boolean {
+  const ha = crypto.createHash("sha256").update(a).digest();
+  const hb = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
 export async function POST(request: NextRequest) {
+  const secret = (process.env.TELEGRAM_WEBHOOK_SECRET ?? "").trim();
+  const received = request.headers.get("x-telegram-bot-api-secret-token") ?? "";
+  if (!secret || !safeEqual(received, secret)) {
+    return new NextResponse("unauthorized", { status: 401 });
+  }
+
   let update: any;
   try {
     update = await request.json();
@@ -16,7 +29,10 @@ export async function POST(request: NextRequest) {
   if (callback?.data?.startsWith("APPROVE:")) {
     const requestId = callback.data.slice("APPROVE:".length);
     try {
-      await query("UPDATE login_requests SET status = 'confirmed' WHERE id = $1 AND status = 'pending'", [requestId]);
+      await query(
+        "UPDATE login_requests SET status = 'confirmed' WHERE id = $1 AND status = 'pending'",
+        [requestId],
+      );
       const botToken = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
       await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
         method: "POST",
