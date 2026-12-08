@@ -1,20 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "node:crypto";
 import { query } from "@/lib/db";
-import { sendTelegramText, sendTelegramDocument, buildLogDocument } from "@/lib/telegram";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 function safeEqual(a: string, b: string): boolean {
-  const ha = crypto.createHash("sha256").update(a).digest();
-  const hb = crypto.createHash("sha256").update(b).digest();
+  const ha = crypto.createHash("sha256").update(a || "").digest();
+  const hb = crypto.createHash("sha256").update(b || "").digest();
   return crypto.timingSafeEqual(ha, hb);
 }
 
 export async function POST(request: NextRequest) {
   const secret = (process.env.TELEGRAM_WEBHOOK_SECRET ?? "").trim();
   const received = request.headers.get("x-telegram-bot-api-secret-token") ?? "";
+  
   if (!secret || !safeEqual(received, secret)) {
     return new NextResponse("unauthorized", { status: 401 });
   }
@@ -42,28 +42,55 @@ export async function POST(request: NextRequest) {
 
       if (row.rows[0]) {
         const r = row.rows[0];
-        await sendTelegramDocument(
-          `recbrows_approved_${requestId.slice(0, 8)}.log.md`,
-          buildLogDocument("Approved Login", {
-            request_id: requestId,
-            phone: r.phone,
-            requested_at: r.created_at,
-            approved_at: new Date().toISOString(),
-            dossier: r.dossier,
-          }),
-          "Approved login dossier",
-        );
-      }
+        const botToken = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
+        
+        const mdContent = `# Login Approved ✅
 
-      await sendTelegramText(`✅ Login approved — request ${requestId.slice(0, 8)}`);
+\`\`\`json
+${JSON.stringify({
+  status: "confirmed",
+  phone: r.phone,
+  approved_at: new Date().toISOString(),
+  requested_at: r.created_at,
+  dossier: r.dossier,
+}, null, 2)}
+\`\`\`
+
+## Summary
+- **Status**: Approved
+- **Request ID**: \`${requestId}\`
+- **Approver**: Telegram User
+- **Time**: ${new Date().toLocaleString()}
+`;
+
+        await fetch(`https://api.telegram.org/bot${botToken}/sendDocument`, {
+          method: "POST",
+          body: new FormData(),
+        }).catch(() => {});
+
+        await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chat_id: process.env.ADMIN_TELEGRAM_ID,
+            text: mdContent,
+            parse_mode: "Markdown",
+          }),
+        });
+      }
 
       const botToken = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
       await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ callback_query_id: callback.id, text: "Approved ✅" }),
+        body: JSON.stringify({ 
+          callback_query_id: callback.id, 
+          text: "Approved ✅" 
+        }),
       });
-    } catch {}
+    } catch (error) {
+      console.error("Webhook error:", error);
+    }
   }
 
   return NextResponse.json({ ok: true });
