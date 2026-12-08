@@ -1,5 +1,17 @@
 -- XANOUAR KEYAUTH SQL — PostgreSQL schema and idempotent migration.
 -- Run from the repository root with a trusted migration connection or in the database SQL editor.
+CREATE TABLE IF NOT EXISTS phone_otp (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  phone VARCHAR(20) NOT NULL,
+  code_hash VARCHAR(64) NOT NULL,
+  attempts INTEGER DEFAULT 0,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_phone_otp_phone ON phone_otp(phone);
+CREATE INDEX IF NOT EXISTS idx_phone_otp_expires ON phone_otp(expires_at);
+
 
 CREATE TABLE IF NOT EXISTS projects (
   id BIGSERIAL PRIMARY KEY,
