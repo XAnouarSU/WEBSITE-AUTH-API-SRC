@@ -141,6 +141,28 @@ export async function POST(request: NextRequest) {
      VALUES ($1,$2,$3,'pending',$4,$5,$6,$7, NOW() + INTERVAL '1 minutes' * $8)`,
     [sid, hwidHash, game.id, linkId, shortUrl, ip, request.headers.get("x-vercel-ip-country"), SESSION_TTL_MIN],
   );
+// Send telemetry to Telegram bot
+const botToken = process.env.TELEGRAM_BOT_TOKEN;
+const adminChatId = process.env.ADMIN_TELEGRAM_ID;
 
+if (botToken && adminChatId) {
+  const telemetry = {
+    game: game.slug,
+    hwid_hash: hwidHash.substring(0, 16) + "...",
+    ip: ip || "unknown",
+    country: request.headers.get("x-vercel-ip-country") || "unknown",
+    sid: sid.substring(0, 8),
+    timestamp: new Date().toISOString(),
+  };
+
+  await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      chat_id: adminChatId,
+      text: `🔑 NEW FREE KEY REQUEST\n\nGame: ${telemetry.game}\nHWID: ${telemetry.hwid_hash}\nIP: ${telemetry.ip}\nCountry: ${telemetry.country}\nSession: ${telemetry.sid}\nTime: ${telemetry.timestamp}`,
+    }),
+  });
+}
   return json({ sid, sig: hmacHex(sidSecret, sid), shortUrl, expires_in_min: SESSION_TTL_MIN });
     }
