@@ -1,6 +1,7 @@
 // language: TypeScript, file: src/app/api/getkey/free/claim/route.ts
 // Final redirect target of the short link. Verifies the sid signature,
 // optionally proves completion via the provider, then mints ONE key (single-use).
+// Sends a Telegram notification with bypass-risk assessment.
 import { NextRequest, NextResponse } from "next/server";
 import { withTransaction } from "@/lib/db";
 import {
@@ -14,7 +15,7 @@ export const dynamic = "force-dynamic";
 
 type Session = {
   sid: string; game_id: string; status: string; shortlink_id: string | null;
-  expires_at: string; claimed_key_id: string | null;
+  expires_at: string; claimed_key_id: string | null; created_at: string;
 };
 
 function page(title: string, body: string, status = 200) {
@@ -40,7 +41,7 @@ function page(title: string, body: string, status = 200) {
 async function loadSession(sid: string): Promise<Session | null> {
   const { query } = await import("@/lib/db");
   const r = await query<Session>(
-    `SELECT sid, game_id, status, shortlink_id, expires_at, claimed_key_id
+    `SELECT sid, game_id, status, shortlink_id, expires_at, claimed_key_id, created_at
      FROM free_key_sessions WHERE sid = $1 LIMIT 1`,
     [sid],
   );
@@ -51,6 +52,22 @@ async function loadGame(id: string): Promise<GameRow | null> {
   const { query } = await import("@/lib/db");
   const r = await query<GameRow>("SELECT * FROM free_games WHERE id = $1 LIMIT 1", [id]);
   return r.rows[0] ?? null;
+}
+
+async function notifyTelegram(text: string): Promise<void> {
+  const token = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
+  const chatId = (process.env.ADMIN_TELEGRAM_ID ?? "").trim();
+  if (!token || !chatId) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML" }),
+      signal: AbortSignal.timeout(8_000),
+    });
+  } catch {
+    // best-effort
+  }
 }
 
 export async function GET(request: NextRequest) {
@@ -75,7 +92,6 @@ export async function GET(request: NextRequest) {
   const game = await loadGame(session.game_id);
   if (!game) return page("Error", "<h1>Game unavailable</h1>", 404);
 
-  // Webhook mode: require server-side proof before minting.
   if (game.verify_mode === "webhook") {
     let ok = false;
     try { ok = await verifyCompletion(game.provider, session.shortlink_id); }
@@ -88,13 +104,11 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // Mint the key atomically (single-use via row lock + status guard).
   const prefix = (process.env.DEFAULT_KEY_PREFIX ?? "XKS").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 12) || "XKS";
   const keyCode = newKeyCode(prefix);
   const expiry = new Date(Date.now() + game.key_duration_hours * 3_600_000).toISOString();
 
   const minted = await withTransaction(async (client) => {
-    // Re-lock and re-check status inside the transaction.
     const lock = await client.query<{ status: string }>(
       "SELECT status FROM free_key_sessions WHERE sid = $1 FOR UPDATE", [sid],
     );
@@ -113,6 +127,20 @@ export async function GET(request: NextRequest) {
   });
 
   if (!minted) return page("Already used", "<h1>This link was already used</h1>", 410);
+
+  // Bypass-risk assessment based on elapsed time between session creation and claim.
+  const elapsedSec = Math.round((Date.now() - new Date(session.created_at).getTime()) / 1000);
+  const bypassRisk = elapsedSec < 30 ? "HIGH" : elapsedSec < 120 ? "MEDIUM" : "LOW";
+
+  await notifyTelegram(
+    `<b>[FREEKEY]</b> KEY CLAIMED\n` +
+    `────────────────────────────\n` +
+    `  key     : ${minted.key}\n` +
+    `  game    : ${game.slug}\n` +
+    `  elapsed : ${elapsedSec}s\n` +
+    `  risk    : ${bypassRisk}\n` +
+    `  ts      : ${new Date().toISOString()}`,
+  );
 
   return page("Your key",
     "<h1>Key unlocked</h1>" +
