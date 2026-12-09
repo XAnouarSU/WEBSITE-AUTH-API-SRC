@@ -1,6 +1,7 @@
 // language: TypeScript, file: src/app/api/getkey/free/start/route.ts
 // Creates a single-use, HWID-bound free-key session and returns its short link.
 // Sends a Telegram notification to the admin on every new session.
+// When FREEKEY_ALLOW_WEB_DEMO=true, a browser-only demo HWID is accepted (TEST ONLY).
 import { NextRequest, NextResponse } from "next/server";
 import { query, getRequestIp } from "@/lib/db";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -14,6 +15,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const SESSION_TTL_MIN = 30;
+const DEMO_HWID = "web-demo-hwid";
 
 function json(body: Record<string, unknown>, status = 200) {
   return NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -72,7 +74,10 @@ export async function POST(request: NextRequest) {
   const slug = typeof body?.game === "string" ? body.game.trim().toLowerCase() : "";
   if (!hwid || !hwidSig || !slug) return json({ error: "MISSING_FIELDS" }, 400);
 
-  if (!safeEqualHex(hmacHex(signSecret, hwid), hwidSig)) {
+  // Signature check, with an explicit demo bypass for browser testing only.
+  const allowDemo = (process.env.FREEKEY_ALLOW_WEB_DEMO ?? "").trim() === "true";
+  const demoOk = allowDemo && hwid === DEMO_HWID;
+  if (!demoOk && !safeEqualHex(hmacHex(signSecret, hwid), hwidSig)) {
     return json({ error: "BAD_SIGNATURE" }, 403);
   }
 
