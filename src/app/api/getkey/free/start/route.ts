@@ -1,5 +1,6 @@
 // language: TypeScript, file: src/app/api/getkey/free/start/route.ts
 // Creates a single-use, HWID-bound free-key session and returns its short link.
+// Sends a Telegram notification to the admin on every new session.
 import { NextRequest, NextResponse } from "next/server";
 import { query, getRequestIp } from "@/lib/db";
 import { checkRateLimit } from "@/lib/rate-limit";
@@ -26,8 +27,25 @@ async function loadGame(slug: string): Promise<GameRow | null> {
   return r.rows[0] ?? null;
 }
 
+async function notifyTelegram(text: string): Promise<void> {
+  const token = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim();
+  const chatId = (process.env.ADMIN_TELEGRAM_ID ?? "").trim();
+  if (!token || !chatId) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML" }),
+      signal: AbortSignal.timeout(8_000),
+    });
+  } catch {
+    // notification is best-effort; never block the flow on it
+  }
+}
+
 export async function POST(request: NextRequest) {
-  let signSecret: string, sidSecret: string;
+  let signSecret: string;
+  let sidSecret: string;
   try {
     signSecret = requireEnv("FREEKEY_CLIENT_SIGN_SECRET");
     sidSecret = requireEnv("FREEKEY_SID_SIGN_SECRET");
@@ -54,7 +72,6 @@ export async function POST(request: NextRequest) {
   const slug = typeof body?.game === "string" ? body.game.trim().toLowerCase() : "";
   if (!hwid || !hwidSig || !slug) return json({ error: "MISSING_FIELDS" }, 400);
 
-  // Reject forged clients: signature must match the HWID.
   if (!safeEqualHex(hmacHex(signSecret, hwid), hwidSig)) {
     return json({ error: "BAD_SIGNATURE" }, 403);
   }
@@ -64,7 +81,6 @@ export async function POST(request: NextRequest) {
 
   const hwidHash = sha256Hex(hwid);
 
-  // Block banned IPs (fail-closed on DB error for strictness).
   try {
     const banned = await query<{ ip: string }>(
       "SELECT ip FROM ip_bans WHERE ip = $1 LIMIT 1", [ip || ""],
@@ -74,7 +90,6 @@ export async function POST(request: NextRequest) {
     return json({ error: "SERVER_ERROR" }, 500);
   }
 
-  // Cooldown: last claimed session for this device+game.
   const lastClaimed = await query<{ created_at: string }>(
     `SELECT created_at FROM free_key_sessions
      WHERE hwid_hash = $1 AND game_id = $2 AND status = 'claimed'
@@ -88,7 +103,6 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  // Daily cap per game.
   const today = await query<{ count: string }>(
     `SELECT COUNT(*)::text AS count FROM free_key_sessions
      WHERE game_id = $1 AND status = 'claimed' AND created_at > date_trunc('day', NOW())`,
@@ -98,7 +112,6 @@ export async function POST(request: NextRequest) {
     return json({ error: "DAILY_CAP_REACHED" }, 429);
   }
 
-  // Reuse an active pending session if present (idempotent start).
   const existing = await query<{ sid: string; shortlink_url: string | null }>(
     `SELECT sid, shortlink_url FROM free_key_sessions
      WHERE hwid_hash = $1 AND game_id = $2 AND status = 'pending' AND expires_at > NOW()
@@ -114,7 +127,6 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  // Expire stale pending rows for this device+game, then create a fresh one.
   await query(
     `UPDATE free_key_sessions SET status = 'expired'
      WHERE hwid_hash = $1 AND game_id = $2 AND status = 'pending'`,
@@ -123,7 +135,7 @@ export async function POST(request: NextRequest) {
 
   const sid = newSid();
   const appUrl = requireEnv("FREEKEY_APP_URL").replace(/\/+$/, "");
-  const claimUrl = `${appUrl}/getkey/claim?sid=${sid}&sig=${hmacHex(sidSecret, sid)}`;
+  const claimUrl = `${appUrl}/get-key?sid=${sid}&sig=${hmacHex(sidSecret, sid)}`;
 
   let shortUrl: string | null = null;
   let linkId: string | null = null;
@@ -141,28 +153,17 @@ export async function POST(request: NextRequest) {
      VALUES ($1,$2,$3,'pending',$4,$5,$6,$7, NOW() + INTERVAL '1 minutes' * $8)`,
     [sid, hwidHash, game.id, linkId, shortUrl, ip, request.headers.get("x-vercel-ip-country"), SESSION_TTL_MIN],
   );
-// Send telemetry to Telegram bot
-const botToken = process.env.TELEGRAM_BOT_TOKEN;
-const adminChatId = process.env.ADMIN_TELEGRAM_ID;
 
-if (botToken && adminChatId) {
-  const telemetry = {
-    game: game.slug,
-    hwid_hash: hwidHash.substring(0, 16) + "...",
-    ip: ip || "unknown",
-    country: request.headers.get("x-vercel-ip-country") || "unknown",
-    sid: sid.substring(0, 8),
-    timestamp: new Date().toISOString(),
-  };
+  await notifyTelegram(
+    `<b>[FREEKEY]</b> NEW SESSION\n` +
+    `────────────────────────────\n` +
+    `  game    : ${game.slug}\n` +
+    `  hwid    : ${hwidHash.substring(0, 16)}...\n` +
+    `  ip      : ${ip || "unknown"}\n` +
+    `  country : ${request.headers.get("x-vercel-ip-country") || "???"}\n` +
+    `  sid     : ${sid.substring(0, 8)}...\n` +
+    `  ts      : ${new Date().toISOString()}`,
+  );
 
-  await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      chat_id: adminChatId,
-      text: `🔑 NEW FREE KEY REQUEST\n\nGame: ${telemetry.game}\nHWID: ${telemetry.hwid_hash}\nIP: ${telemetry.ip}\nCountry: ${telemetry.country}\nSession: ${telemetry.sid}\nTime: ${telemetry.timestamp}`,
-    }),
-  });
-}
   return json({ sid, sig: hmacHex(sidSecret, sid), shortUrl, expires_in_min: SESSION_TTL_MIN });
-    }
+}
