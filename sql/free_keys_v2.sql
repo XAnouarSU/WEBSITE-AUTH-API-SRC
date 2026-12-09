@@ -48,3 +48,13 @@ INSERT INTO free_games (slug, display_name, enabled, coming_soon, provider, veri
   ('freefire_max', 'Free Fire Max',   TRUE,  FALSE, 'linkvertise', 'webhook', 3),
   ('coming_soon',  'Coming Soon',     FALSE, TRUE,  'shrinkme',    'wall',    9)
 ON CONFLICT (slug) DO NOTHING;
+
+
+-- Add HWID hash column to free_key_sessions for bypass detection
+ALTER TABLE free_key_sessions 
+ADD COLUMN IF NOT EXISTS hwid_raw_hash CHAR(64) DEFAULT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_free_sessions_hwid 
+ON free_key_sessions (hwid_raw_hash, created_at DESC);
+
+
