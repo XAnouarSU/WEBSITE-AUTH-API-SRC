@@ -41,7 +41,7 @@ export async function POST(request: NextRequest) {
   if (!phone) return NextResponse.json({ ok: false, error: "Phone number is required." }, { status: 400 });
 
   if (normalizePhone(phone) !== normalizePhone(expected)) {
-    await sendTelegramText(`⚠️ <b>XANOUAR KEYAUTH</b> — rejected OTP request for "${phone}" from ${ip}.`);
+    await sendTelegramText(` <b>XANOUAR KEYAUTH</b> — rejected OTP request for "${phone}" from ${ip}.`);
     return NextResponse.json({ ok: false, error: "Phone number does not match this account." }, { status: 403 });
   }
 
@@ -51,8 +51,8 @@ export async function POST(request: NextRequest) {
   try {
     
     await query(
-  "INSERT INTO phone_otp (id, phone, code_hash, expires_at) VALUES ($1, $2, $3, NOW() + INTERVAL '5 minutes')",
-  [id, phone, codeHash],
+  "INSERT INTO phone_otp (phone, code_hash, expires_at) VALUES ($1, $2, NOW() + INTERVAL '5 minutes')",
+  [phone, codeHash],
 );
 
   } catch {
