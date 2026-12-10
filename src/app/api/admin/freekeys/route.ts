@@ -1,63 +1,159 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { isAdminRequest, isAdminMutationRequest } from '@/lib/auth';
-import { getPool } from '@/lib/db';
+// language: TypeScript, file: src/app/api/admin/freekeys/route.ts
+// Admin dashboard data for the free-key system (v2).
+// GET   -> { settings, tokens (legacy alias), games, sessions, stats }
+// PATCH -> updates global settings and/or per-game rows.
+import { NextRequest, NextResponse } from "next/server";
+import { isAdminRequest } from "@/lib/auth";
+import { query, serverErrorResponse } from "@/lib/db";
 
-export async function GET(req: NextRequest) {
-  if (!isAdminRequest(req)) {
-    return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const GAME_FIELDS = [
+  "enabled", "coming_soon", "key_duration_hours", "cooldown_hours",
+  "daily_cap", "provider", "verify_mode", "sort_order",
+] as const;
+
+const SETTINGS_FIELDS = [
+  "enabled", "shortlink_template", "key_duration_hours",
+  "cooldown_hours", "daily_cap", "vpn_check_enabled",
+] as const;
+
+function startOfDayUtc(): Date {
+  const d = new Date();
+  d.setUTCHours(0, 0, 0, 0);
+  return d;
+}
+
+async function loadGames() {
+  const r = await query(
+    "SELECT * FROM free_games ORDER BY sort_order, id",
+  );
+  return r.rows;
+}
+
+async function loadSessions() {
+  const r = await query(`
+    SELECT s.sid, s.status, s.hwid_hash, s.ip, s.country_code,
+           s.created_at, s.expires_at, s.visited_at,
+           g.slug AS game, lk.key_code AS claimed_key_code
+    FROM free_key_sessions s
+    JOIN free_games g ON g.id = s.game_id
+    LEFT JOIN license_keys lk ON lk.id = s.claimed_key_id
+    ORDER BY s.created_at DESC
+    LIMIT 300
+  `);
+  return r.rows;
+}
+
+async function loadSettings() {
+  const r = await query(
+    "SELECT * FROM free_key_settings WHERE project_id IS NULL LIMIT 1",
+  );
+  return r.rows[0] ?? {
+    enabled: false, shortlink_template: "", key_duration_hours: 24,
+    cooldown_hours: 24, daily_cap: 100, vpn_check_enabled: false,
+  };
+}
+
+export async function GET(request: NextRequest) {
+  if (!isAdminRequest(request)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-
-  const pool = getPool();
-  const client = await pool.connect();
   try {
-    const settings = await client.query('SELECT * FROM free_key_settings WHERE project_id IS NULL LIMIT 1');
-    const tokens = await client.query(`
-      SELECT t.token, t.status, t.fingerprint_hash, t.ip, t.created_at, t.expires_at, k.key_code as claimed_key_code
-      FROM free_key_tokens t
-      LEFT JOIN license_keys k ON t.claimed_key_id = k.id
-      ORDER BY t.created_at DESC LIMIT 50
-    `);
-    const stats = await client.query(`
-      SELECT COUNT(*) FILTER (WHERE status = 'claimed' AND created_at > NOW() - INTERVAL '1 day') as today_claimed,
-             (SELECT daily_cap FROM free_key_settings WHERE project_id IS NULL LIMIT 1) as daily_cap
-      FROM free_key_tokens
-    `);
+    const [settings, games, sessions] = await Promise.all([
+      loadSettings(), loadGames(), loadSessions(),
+    ]);
+    const dayStart = startOfDayUtc();
+    const claimedToday = sessions.filter(
+      (s: any) => s.status === "claimed" && new Date(s.created_at) >= dayStart,
+    ).length;
+    const cap = Number(games[0]?.daily_cap ?? settings.daily_cap ?? 100);
+
+    // Legacy alias so the existing web panel keeps rendering without changes.
+    const tokens = sessions.map((s: any) => ({
+      token: s.sid,
+      status: s.status,
+      fingerprint_hash: s.hwid_hash,
+      ip: s.ip,
+      created_at: s.created_at,
+      expires_at: s.expires_at,
+      claimed_key_code: s.claimed_key_code,
+    }));
 
     return NextResponse.json({
-      settings: settings.rows[0] || { enabled: false, key_duration_hours: 24, cooldown_hours: 24, daily_cap: 100, vpn_check_enabled: false, shortlink_template: '' },
-      tokens: tokens.rows,
-      stats: stats.rows[0]
-    });
-  } finally {
-    client.release();
+      settings,
+      tokens,
+      games,
+      sessions,
+      stats: {
+        today_claimed: claimedToday,
+        daily_cap: cap,
+        pending: sessions.filter((s: any) => s.status === "pending").length,
+        claimed: sessions.filter((s: any) => s.status === "claimed").length,
+        expired: sessions.filter((s: any) => s.status === "expired").length,
+      },
+    }, { headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    const failure = serverErrorResponse(error);
+    return NextResponse.json({ error: failure.error }, { status: failure.status });
   }
 }
 
-export async function PATCH(req: NextRequest) {
-  if (!isAdminMutationRequest(req)) {
-    return NextResponse.json({ error: 'FORBIDDEN' }, { status: 403 });
+export async function PATCH(request: NextRequest) {
+  if (!isAdminRequest(request)) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  let body: any;
+  try { body = await request.json(); } catch {
+    return NextResponse.json({ error: "Invalid JSON." }, { status: 400 });
   }
 
-  const body = await req.json();
-  const pool = getPool();
-  const client = await pool.connect();
   try {
-    const { enabled, shortlink_template, key_duration_hours, cooldown_hours, daily_cap, vpn_check_enabled } = body;
-    const existing = await client.query('SELECT id FROM free_key_settings WHERE project_id IS NULL LIMIT 1');
-    
-    if (existing.rows.length > 0) {
-      await client.query(`
-        UPDATE free_key_settings SET enabled = $1, shortlink_template = $2, key_duration_hours = $3, 
-        cooldown_hours = $4, daily_cap = $5, vpn_check_enabled = $6, updated_at = NOW() WHERE id = $7
-      `, [enabled, shortlink_template, key_duration_hours, cooldown_hours, daily_cap, vpn_check_enabled, existing.rows[0].id]);
-    } else {
-      await client.query(`
-        INSERT INTO free_key_settings (project_id, enabled, shortlink_template, key_duration_hours, cooldown_hours, daily_cap, vpn_check_enabled)
-        VALUES (NULL, $1, $2, $3, $4, $5, $6)
-      `, [enabled, shortlink_template, key_duration_hours, cooldown_hours, daily_cap, vpn_check_enabled]);
+    // Per-game update: { gameId, ...fields }
+    if (body.gameId !== undefined) {
+      const id = Number(body.gameId);
+      if (!Number.isInteger(id) || id <= 0) {
+        return NextResponse.json({ error: "Invalid gameId." }, { status: 400 });
+      }
+      const sets: string[] = [];
+      const values: unknown[] = [];
+      for (const f of GAME_FIELDS) {
+        if (body[f] === undefined) continue;
+        values.push(body[f]);
+        sets.push(`${f} = $${values.length}`);
+      }
+      if (sets.length === 0) {
+        return NextResponse.json({ error: "No fields to update." }, { status: 400 });
+      }
+      values.push(id);
+      await query(
+        `UPDATE free_games SET ${sets.join(", ")} WHERE id = $${values.length}`,
+        values,
+      );
+      return NextResponse.json({ ok: true, message: "Game settings saved." });
     }
-    return NextResponse.json({ success: true });
-  } finally {
-    client.release();
+
+    // Global settings update (legacy shape from the web panel).
+    const sets: string[] = [];
+    const values: unknown[] = [];
+    for (const f of SETTINGS_FIELDS) {
+      if (body[f] === undefined) continue;
+      values.push(body[f]);
+      sets.push(`${f} = $${values.length}`);
+    }
+    if (sets.length === 0) {
+      return NextResponse.json({ error: "No fields to update." }, { status: 400 });
+    }
+    await query(
+      `INSERT INTO free_key_settings (project_id, ${SETTINGS_FIELDS.filter((f) => body[f] !== undefined).join(", ")})
+       VALUES (NULL, ${SETTINGS_FIELDS.filter((f) => body[f] !== undefined).map((_, i) => `$${i + 1}`).join(", ")})
+       ON CONFLICT (project_id) DO UPDATE SET ${sets.map((s) => s.replace(/(\w+) = \$\d+/, "$1 = EXCLUDED.$1")).join(", ")}`,
+      SETTINGS_FIELDS.filter((f) => body[f] !== undefined).map((f) => body[f]),
+    );
+    return NextResponse.json({ ok: true, message: "Free key settings saved." });
+  } catch (error) {
+    const failure = serverErrorResponse(error);
+    return NextResponse.json({ error: failure.error }, { status: failure.status });
   }
 }
