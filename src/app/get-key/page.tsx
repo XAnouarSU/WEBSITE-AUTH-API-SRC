@@ -1,7 +1,6 @@
 // language: TypeScript, file: src/app/get-key/page.tsx
-// Free-key flow without Tailwind: all styling is inline so it renders
-// correctly even when no CSS framework is installed.
-// Compact centered card: logo -> icon grid -> single action -> terminal -> key.
+// Free-key flow: pick -> terminal -> gate (auto-verify on return) -> key.
+// No Tailwind dependency. Compact centered card.
 "use client";
 
 import { Suspense, useEffect, useRef, useState } from "react";
@@ -26,7 +25,6 @@ const GAMES: Game[] = [
 
 type Line = { text: string; tone: "sys" | "info" | "ok" | "warn" | "err" };
 
-// Demo HWID accepted only when FREEKEY_ALLOW_WEB_DEMO=true on the server.
 const DEMO_HWID = "web-demo-hwid";
 const DEMO_SIG = "web-demo-sig";
 
@@ -58,7 +56,7 @@ function GetKeyFlow() {
   const add = (text: string, tone: Line["tone"] = "info") =>
     setLines((prev) => [...prev, { text, tone }]);
 
-  // Resume claim when arriving back from the shortlink (sid + sig in URL).
+  // Auto-verify when returning from shortlink (sid + sig in URL).
   useEffect(() => {
     const s = params.get("sid");
     const g = params.get("sig");
@@ -66,9 +64,51 @@ function GetKeyFlow() {
       setSid(s);
       setSig(g);
       setStage("gate");
+      autoVerify(s, g);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params]);
+
+  async function autoVerify(s: string, g: string) {
+    setBusy(true);
+    add("Returned from verification gate.", "sys");
+    try {
+      // Mark as visited first.
+      const markRes = await fetch("/api/getkey/free/mark-visited", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sid: s, sig: g }),
+      });
+      const markData = await markRes.json();
+      if (!markRes.ok) {
+        add(`Mark error: ${markData.error || "unknown"}`, "err");
+        setBusy(false);
+        return;
+      }
+      add("Visit recorded. Claiming key...", "info");
+
+      // Now claim.
+      const res = await fetch(`/api/getkey/free/claim?sid=${encodeURIComponent(s)}&sig=${encodeURIComponent(g)}`);
+      const html = await res.text();
+      const m = html.match(/value='([A-Za-z0-9_-]+)'/);
+      if (m) {
+        setKey(m[1]);
+        setStage("key");
+        add("Key unlocked.", "ok");
+      } else if (html.includes("Complete the steps")) {
+        add("Verification incomplete. Try again.", "warn");
+      } else if (html.includes("already used")) {
+        setKey("ALREADY_USED");
+        add("Link already used.", "err");
+      } else {
+        add("Waiting for verification...", "warn");
+      }
+    } catch {
+      add("Network error.", "err");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function startSession(game: Game) {
     setPicked(game);
@@ -97,23 +137,7 @@ function GetKeyFlow() {
         add(`Error: ${data.error || "unknown"}`, "err");
       }
     } catch {
-      add("Network error. Check the server and try again.", "err");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function checkClaim() {
-    if (!sid || !sig) return;
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/getkey/free/claim?sid=${encodeURIComponent(sid)}&sig=${encodeURIComponent(sig)}`);
-      const html = await res.text();
-      const m = html.match(/value='([A-Za-z0-9_-]+)'/);
-      if (m) setKey(m[1]);
-      else if (html.includes("already used")) setKey("ALREADY_USED");
-    } catch {
-      /* stay on gate */
+      add("Network error.", "err");
     } finally {
       setBusy(false);
     }
@@ -139,7 +163,7 @@ function GetKeyFlow() {
         <p style={sub}>
           {stage === "pick" && "Select a game to get your free key."}
           {stage === "terminal" && `Session — ${picked?.name ?? ""}`}
-          {stage === "gate" && "Complete the steps to unlock."}
+          {stage === "gate" && (busy ? "Verifying..." : "Complete the steps to unlock.")}
           {stage === "key" && "Key unlocked."}
         </p>
 
@@ -186,9 +210,9 @@ function GetKeyFlow() {
               ))}
             </div>
             {shortUrl && (
-              <button style={btn} onClick={() => setStage("gate")}>
-                CONTINUE
-              </button>
+              <a href={shortUrl} target="_blank" rel="noreferrer" style={btn}>
+                OPEN VERIFICATION LINK
+              </a>
             )}
           </>
         )}
@@ -196,19 +220,14 @@ function GetKeyFlow() {
         {stage === "gate" && (
           <>
             <div style={gateBox}>
-              <p style={{ margin: 0, fontSize: 12, color: "#cbd5e1" }}>
-                {key ? "Verification finished." : "Open the link, finish the steps, then check below."}
+              <p style={{ margin: 0, fontSize: 12, color: "#cbd5e1", textAlign: "center" }}>
+                {key ? "Verification finished." : busy ? "Checking..." : "Open the link, finish the steps, then return here."}
               </p>
             </div>
-            {shortUrl && !key && (
-              <a href={shortUrl} target="_blank" rel="noreferrer" style={{ ...btn, textDecoration: "none", display: "block", textAlign: "center" }}>
+            {shortUrl && !key && !busy && (
+              <a href={shortUrl} target="_blank" rel="noreferrer" style={btn}>
                 OPEN VERIFICATION LINK
               </a>
-            )}
-            {!key && (
-              <button style={{ ...btn, background: "#0e7490" }} disabled={busy} onClick={checkClaim}>
-                {busy ? "CHECKING..." : "CHECK STATUS"}
-              </button>
             )}
             {key === "ALREADY_USED" && (
               <p style={errText}>This link was already used. Start again from the app.</p>
@@ -216,7 +235,7 @@ function GetKeyFlow() {
             {key && key !== "ALREADY_USED" && (
               <>
                 <input readOnly value={key} style={keyInput} />
-                <button style={{ ...btn, background: "#065f46" }} onClick={copyKey}>
+                <button style={copyBtn} onClick={copyKey}>
                   {copied ? "COPIED" : "COPY KEY"}
                 </button>
               </>
@@ -227,7 +246,7 @@ function GetKeyFlow() {
         {stage === "key" && key && (
           <>
             <input readOnly value={key} style={keyInput} />
-            <button style={{ ...btn, background: "#065f46" }} onClick={copyKey}>
+            <button style={copyBtn} onClick={copyKey}>
               {copied ? "COPIED" : "COPY KEY"}
             </button>
           </>
@@ -351,6 +370,16 @@ const btn: React.CSSProperties = {
   letterSpacing: ".06em",
   cursor: "pointer",
   marginTop: 10,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  textDecoration: "none",
+  boxSizing: "border-box",
+};
+
+const copyBtn: React.CSSProperties = {
+  ...btn,
+  background: "linear-gradient(120deg,#065f46,#047857)",
 };
 
 const keyInput: React.CSSProperties = {
@@ -370,7 +399,6 @@ const keyInput: React.CSSProperties = {
 const errText: React.CSSProperties = { color: "#f87171", fontSize: 11, marginTop: 10 };
 const foot: React.CSSProperties = { marginTop: 16, fontSize: 9, color: "#475569", letterSpacing: ".05em" };
 
-// useSearchParams requires a Suspense boundary in Next 15 App Router.
 export default function GetKeyPage() {
   return (
     <Suspense fallback={<div style={page} />}>
