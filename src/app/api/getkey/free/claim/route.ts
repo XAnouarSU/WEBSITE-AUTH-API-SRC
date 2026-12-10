@@ -1,9 +1,11 @@
 // language: TypeScript, file: src/app/api/getkey/free/claim/route.ts
 // Final redirect target of the short link. Verifies the sid signature,
-// optionally proves completion via the provider, then mints ONE key (single-use).
-// Sends a Telegram notification with bypass-risk assessment.
+// optionally proves completion via the provider (webhook) or via the
+// visited_at flag set by /api/getkey/free/mark-visited (wall), then mints
+// ONE key (single-use). Sends a Telegram notification with bypass-risk
+// assessment on every successful claim.
 import { NextRequest, NextResponse } from "next/server";
-import { withTransaction } from "@/lib/db";
+import { query, withTransaction } from "@/lib/db";
 import {
   requireEnv, hmacHex, safeEqualHex, newKeyCode,
   type GameRow,
@@ -39,7 +41,6 @@ function page(title: string, body: string, status = 200) {
 }
 
 async function loadSession(sid: string): Promise<Session | null> {
-  const { query } = await import("@/lib/db");
   const r = await query<Session>(
     `SELECT sid, game_id, status, shortlink_id, expires_at, claimed_key_id, created_at
      FROM free_key_sessions WHERE sid = $1 LIMIT 1`,
@@ -49,7 +50,6 @@ async function loadSession(sid: string): Promise<Session | null> {
 }
 
 async function loadGame(id: string): Promise<GameRow | null> {
-  const { query } = await import("@/lib/db");
   const r = await query<GameRow>("SELECT * FROM free_games WHERE id = $1 LIMIT 1", [id]);
   return r.rows[0] ?? null;
 }
@@ -66,7 +66,7 @@ async function notifyTelegram(text: string): Promise<void> {
       signal: AbortSignal.timeout(8_000),
     });
   } catch {
-    // best-effort
+    // best-effort notification; never block the claim on it
   }
 }
 
@@ -92,6 +92,9 @@ export async function GET(request: NextRequest) {
   const game = await loadGame(session.game_id);
   if (!game) return page("Error", "<h1>Game unavailable</h1>", 404);
 
+  // Verification gate: webhook mode asks the provider; wall mode requires
+  // that the user actually returned from the shortlink (visited_at set by
+  // /api/getkey/free/mark-visited).
   if (game.verify_mode === "webhook") {
     let ok = false;
     try { ok = await verifyCompletion(game.provider, session.shortlink_id); }
@@ -102,6 +105,16 @@ export async function GET(request: NextRequest) {
         "<p class='muted'>Return here in a few seconds.</p>" +
         "<script>setTimeout(()=>location.reload(),4000)</script>", 202);
     }
+  } else if (game.verify_mode === "wall") {
+    const visited = await query<{ visited_at: string | null }>(
+      "SELECT visited_at FROM free_key_sessions WHERE sid = $1",
+      [sid],
+    );
+    if (!visited.rows[0]?.visited_at) {
+      return page("Not verified",
+        "<h1>Complete the steps first</h1>" +
+        "<p class='muted'>Return here after finishing the shortlink.</p>", 403);
+    }
   }
 
   const prefix = (process.env.DEFAULT_KEY_PREFIX ?? "XKS").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 12) || "XKS";
@@ -109,6 +122,7 @@ export async function GET(request: NextRequest) {
   const expiry = new Date(Date.now() + game.key_duration_hours * 3_600_000).toISOString();
 
   const minted = await withTransaction(async (client) => {
+    // Re-lock and re-check status inside the transaction to prevent races.
     const lock = await client.query<{ status: string }>(
       "SELECT status FROM free_key_sessions WHERE sid = $1 FOR UPDATE", [sid],
     );
@@ -128,7 +142,8 @@ export async function GET(request: NextRequest) {
 
   if (!minted) return page("Already used", "<h1>This link was already used</h1>", 410);
 
-  // Bypass-risk assessment based on elapsed time between session creation and claim.
+  // Bypass-risk assessment based on elapsed time between session creation
+  // and claim. Short elapsed time = likely bypass; long = genuine completion.
   const elapsedSec = Math.round((Date.now() - new Date(session.created_at).getTime()) / 1000);
   const bypassRisk = elapsedSec < 30 ? "HIGH" : elapsedSec < 120 ? "MEDIUM" : "LOW";
 
